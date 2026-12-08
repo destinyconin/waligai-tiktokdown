@@ -2,7 +2,7 @@
 
 基于 [yt-dlp](https://github.com/yt-dlp/yt-dlp) 封装的全平台视频与音频桌面客户端（Windows · Python + Edge WebView2），采用极简浅灰新拟态（Soft UI / Neumorphism）视觉风格，**下载安装包一键安装到桌面，双击直接使用，全程无需命令行**。
 
-## 核心特性（v1.0.1）
+## 核心特性（v1.0.2）
 
 - **全平台解析下载**：支持抖音（内置官方分享页无水印 1080P/720P 解析与 `v.douyin.com` 短链/口令识别）、YouTube（内置 `yt-dlp-ejs` + Node.js 求解支持 4K/2K/1080P）、B站、小红书、Instagram、TikTok 等 1000+ 站点。
 - **Edge Cookies 自动同步中心**：复用微软官方 Edge WebView2 `CookieManager` 接口，一键打开内置 Edge 窗口登录/加载目标站点，自动抓取并持久化保存全域名 Cookies（含 `HttpOnly`），启动与每次解析前自动刷新生效。
@@ -16,7 +16,7 @@
 
 ## 下载与安装（普通用户）
 
-1. 前往本仓库 [Releases](https://github.com/destinyconin/waligai-tiktokdown/releases) 下载最新版 `TikTokDown-Setup-v1.0.1.exe`。
+1. 前往本仓库 [Releases](https://github.com/destinyconin/waligai-tiktokdown/releases) 下载最新版 `TikTokDown-Setup-v1.0.2.exe`。
 2. 双击安装程序，点击「一键安装到桌面」（无需管理员权限）。
 3. 双击桌面 **`TikTok Down`** 图标即可使用。
 

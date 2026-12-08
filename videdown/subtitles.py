@@ -7,9 +7,11 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import threading
 import time
+import types
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass
@@ -149,6 +151,14 @@ def _load_whisper_model(model_size: str, proxy: str = ""):
         if size in _MODEL_CACHE:
             return _MODEL_CACHE[size]
 
+        # faster_whisper/audio.py imports `av` at module top-level, but we decode audio via FFmpeg + wave
+        # into float32 numpy arrays and never call decode_audio; stub `av` cleanly in frozen builds.
+        if "av" not in sys.modules:
+            try:
+                import av  # noqa: F401
+            except ImportError:
+                sys.modules["av"] = types.ModuleType("av")
+
         from faster_whisper import WhisperModel
 
         os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
@@ -269,13 +279,20 @@ def transcribe_video_to_srt(
 
     tmp_dir = Path(tempfile.mkdtemp(prefix="ttd_asr_"))
     try:
-        audio_input: Any = str(vp)
-        if ffmpeg_bin:
-            if on_progress:
-                on_progress(12, "正在提取音频轨进行语音识别...")
-            wav = tmp_dir / "audio.wav"
-            if _extract_wav_16k(vp, ffmpeg_bin, wav):
-                audio_input = _load_wav_as_float32(wav)
+        if not ffmpeg_bin:
+            from .options import find_ffmpeg
+            ffmpeg_bin = find_ffmpeg()
+        if not ffmpeg_bin:
+            return {"ok": False, "error": "未找到 FFmpeg，无法提取视频音轨进行语音识别"}
+
+        if on_progress:
+            on_progress(12, "正在提取音频轨进行语音识别...")
+        wav = tmp_dir / "audio.wav"
+        if not _extract_wav_16k(vp, ffmpeg_bin, wav):
+            return {"ok": False, "error": "FFmpeg 无法从该视频提取音频（可能无音轨）"}
+        audio_input = _load_wav_as_float32(wav)
+        if len(audio_input) < 1600:
+            return {"ok": False, "no_speech": True, "error": "视频音轨为空或时长过短"}
 
         if on_progress:
             on_progress(18, "正在 AI 识别视频语音...")
@@ -288,31 +305,40 @@ def transcribe_video_to_srt(
             has_cjk = any("\u4e00" <= ch <= "\u9fff" for ch in hint)
             prompt = f"以下是简体中文语音：{hint}。" if has_cjk else hint
 
-        segments, info = model.transcribe(
-            audio_input,
-            beam_size=5,
-            vad_filter=True,
-            vad_parameters={"threshold": 0.28, "min_silence_duration_ms": 350},
-            condition_on_previous_text=True,
-            initial_prompt=prompt,
-        )
-        total_dur = float(getattr(info, "duration", 0.0) or 0.0)
-        detected_lang = str(getattr(info, "language", "") or "auto")
+        def _collect(use_vad: bool) -> tuple[list[Cue], str]:
+            kw: dict[str, Any] = {
+                "beam_size": 5,
+                "vad_filter": use_vad,
+                "condition_on_previous_text": True,
+                "initial_prompt": prompt,
+            }
+            if use_vad:
+                kw["vad_parameters"] = {"threshold": 0.25, "min_silence_duration_ms": 350}
+            segments, info = model.transcribe(audio_input, **kw)
+            total_dur = float(getattr(info, "duration", 0.0) or 0.0)
+            lang = str(getattr(info, "language", "") or "auto")
+            found: list[Cue] = []
+            for seg in segments:
+                txt = (seg.text or "").replace("\ufffd", "").strip()
+                if not txt:
+                    continue
+                s_ms = int(round(seg.start * 1000))
+                e_ms = max(s_ms + 300, int(round(seg.end * 1000)))
+                found.extend(_split_long_cue(s_ms, e_ms, txt))
+                if on_progress and total_dur > 0:
+                    pct = min(98, 18 + int((seg.end / total_dur) * 80))
+                    on_progress(pct, f"AI 语音识别中 {pct}% ({lang})...")
+            return found, lang
 
-        cues: list[Cue] = []
-        for seg in segments:
-            txt = (seg.text or "").replace("\ufffd", "").strip()
-            if not txt:
-                continue
-            s_ms = int(round(seg.start * 1000))
-            e_ms = max(s_ms + 300, int(round(seg.end * 1000)))
-            cues.extend(_split_long_cue(s_ms, e_ms, txt))
-            if on_progress and total_dur > 0:
-                pct = min(98, 18 + int((seg.end / total_dur) * 80))
-                on_progress(pct, f"AI 语音识别中 {pct}% ({detected_lang})...")
+        cues, detected_lang = _collect(use_vad=True)
+        if not cues:
+            # Retry once without VAD in case loud background music masked speech
+            if on_progress:
+                on_progress(50, "正在全音轨重新识别人声...")
+            cues, detected_lang = _collect(use_vad=False)
 
         if not cues:
-            return {"ok": False, "error": "未在视频音轨中检测到清晰人声（可能为纯音乐或静音视频）"}
+            return {"ok": False, "no_speech": True, "error": "未在视频音轨中检测到清晰人声（可能为纯音乐或静音视频）"}
 
         # If Whisper detected Chinese and produced Traditional characters, convert to Simplified via Edge/Google?
         # Keep natural output as-is; if user translates to zh-CN/en/etc., translation handles target script cleanly.

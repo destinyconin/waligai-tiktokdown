@@ -74,6 +74,23 @@ def _style_windows_frame(window_title: str, icon_path: Path) -> None:
 
 
 def main() -> int:
+    # Internal self-test hook so frozen builds can verify Whisper ASR + translation + hard-sub burn-in
+    if len(sys.argv) >= 4 and sys.argv[1] == "--self-test-asr":
+        import json
+        from videdown.options import find_ffmpeg
+        from videdown.subtitles import burn_srt_into_video, transcribe_video_to_srt, translate_subtitle_file
+
+        vid_path, out_json = sys.argv[2], sys.argv[3]
+        ff = find_ffmpeg()
+        asr = transcribe_video_to_srt(vid_path, ffmpeg_bin=ff, model_size="base", context_hint=Path(vid_path).stem)
+        tr = translate_subtitle_file(asr["output_path"], target_lang="en", mode="bilingual") if asr.get("ok") else {}
+        burned = burn_srt_into_video(vid_path, tr["output_path"], ff) if tr.get("ok") else (False, "skipped")
+        Path(out_json).write_text(
+            json.dumps({"asr": asr, "translate": tr, "burn_ok": burned[0], "burn_err": burned[1]}, ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+        return 0 if (asr.get("ok") and tr.get("ok") and burned[0]) else 1
+
     # Guard against None stdio in PyInstaller --windowed mode on Windows
     if sys.stdout is None:
         sys.stdout = open(os.devnull, "w", encoding="utf-8")

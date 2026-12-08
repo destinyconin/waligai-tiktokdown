@@ -747,8 +747,12 @@ class DownloadEngine:
                     f"[#{task.id}] ",
                 )
             else:
-                self.log("warning", f"AI 字幕生成未完成：{asr.get('error')}", f"[#{task.id}] ")
-                task.sub_result_tag = "已完成（未识别到人声字幕）"
+                err_msg = asr.get("error") or "未知异常"
+                self.log("warning", f"AI 字幕生成未完成：{err_msg}", f"[#{task.id}] ")
+                if asr.get("no_speech"):
+                    task.sub_result_tag = "已完成（未检测到人声）"
+                else:
+                    task.sub_result_tag = "已完成（字幕识别异常，见设置日志）"
                 return
         else:
             self.log("info", "该视频无平台自带字幕，且未开启 AI 语音识别，跳过字幕处理", f"[#{task.id}] ")
