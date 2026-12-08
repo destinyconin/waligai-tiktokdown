@@ -20,4 +20,3 @@ python main.py
 # 打包 TikTokDown.exe 与 TikTokDown-Setup-v1.0.0.exe 并安装到桌面
 python build_exe.py --install
 ```
-
