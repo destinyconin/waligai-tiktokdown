@@ -1,0 +1,825 @@
+"""Core async engine for video metadata extraction and concurrent yt-dlp downloads."""
+from __future__ import annotations
+
+import base64
+import hashlib
+import optparse
+import os
+import re
+import threading
+import time
+import traceback
+from collections import deque
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Callable
+
+import yt_dlp
+from yt_dlp.utils import DownloadCancelled
+
+from .douyin_patch import install_douyin_patch, resolve_douyin_url
+from .options import (
+    build_download_args,
+    extract_format_options,
+    find_ffmpeg,
+    fmt_bytes,
+    fmt_duration,
+    network_args,
+)
+from .storage import JsonListStore, Settings, thumbs_dir
+from .subtitles import (
+    TARGET_BY_CODE,
+    embed_srt_into_video,
+    find_downloaded_subtitles,
+    translate_subtitle_file,
+)
+
+install_douyin_patch()
+
+ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+URL_EXTRACT_RE = re.compile(r"https?://[^\s<>\"'）】》\]]+", re.IGNORECASE)
+
+PP_LABELS = {
+    "Merger": "合并音视频",
+    "FFmpegMerger": "合并音视频",
+    "FFmpegExtractAudio": "提取音轨",
+    "EmbedThumbnail": "写入封面",
+    "FFmpegMetadata": "写入元数据",
+    "FFmpegEmbedSubtitle": "嵌入字幕",
+    "FFmpegSubtitlesConvertor": "转换字幕",
+    "FFmpegThumbnailsConvertor": "处理封面",
+    "FFmpegVideoRemuxer": "封装转换",
+    "FFmpegVideoConvertor": "视频转码",
+    "FFmpegFixupM3u8": "修复流封装",
+    "FFmpegFixupM4a": "修复音频封装",
+    "FFmpegFixupTimestamp": "修复时间戳",
+    "SponsorBlock": "分析赞助片段",
+    "ModifyChapters": "移除赞助片段",
+    "MoveFiles": "整理文件",
+}
+
+
+def clean_text(msg: Any) -> str:
+    return ANSI_RE.sub("", str(msg)).strip()
+
+
+def extract_urls(text: str) -> list[str]:
+    """Smartly extract URLs even from Douyin/Xiaohongshu/Bilibili share texts."""
+    if not text or not text.strip():
+        return []
+    found = URL_EXTRACT_RE.findall(text)
+    if not found:
+        # Fallback: split lines for bare domains/IDs
+        found = [ln.strip() for ln in text.splitlines() if ln.strip() and not ln.strip().startswith("#")]
+    seen: set[str] = set()
+    out: list[str] = []
+    for u in found:
+        u = u.rstrip(".,;:!?)）】》'\"")
+        if u and u not in seen:
+            seen.add(u)
+            out.append(u)
+    return out
+
+
+def is_cookie_error(msg: str) -> bool:
+    low = msg.lower()
+    keywords = (
+        "fresh cookies",
+        "cookies",
+        "sign in to confirm",
+        "not a bot",
+        "http error 412",
+        "precondition failed",
+        "login required",
+        "log in",
+        "account is required",
+        "age-restricted",
+        "unable to extract webpage",
+    )
+    return any(k in low for k in keywords)
+
+
+def friendly_error_hint(msg: str) -> str:
+    low = msg.lower()
+    if "fresh cookies" in low or ("douyin" in low and ("cookie" in low or "detail json" in low)):
+        return "抖音需要最新的 Edge Cookies（不强制登录，但需通过一次页面加载/安全验证生成有效 Cookie）：请点击「同步 Edge Cookies」打开该页面加载完毕后关闭窗口，程序会自动保存并重新解析。"
+    if "sign in to confirm" in low or "not a bot" in low:
+        return "YouTube 触发了人机验证：请点击「同步 Edge Cookies」在内置 Edge 中登录 YouTube，系统会自动保存并持续同步 Cookies。"
+    if "http error 412" in low or "precondition failed" in low:
+        return "站点返回 412 风控拦截：请点击「同步 Edge Cookies」打开 B站页面并保持登录态，同步后自动重试即可。"
+    if "cookies" in low and ("dpapi" in low or "could not copy" in low or "permission" in low):
+        return "外部浏览器锁定或加密了 Cookie 数据库：请改用顶部的「Edge Cookies 自动同步」功能（内置 Edge 内核自动同步保存，无需关闭外部浏览器）。"
+    if "ffmpeg" in low and ("not found" in low or "is not installed" in low):
+        return "未找到 FFmpeg：请在「设置 → FFmpeg 路径」指定 ffmpeg.exe，或安装 FFmpeg。"
+    if "proxy" in low or "timed out" in low or "connection" in low:
+        return "网络连接失败或超时：请检查网络或在「设置 → 代理地址」中配置可用代理。"
+    if "requested format is not available" in low:
+        return "未能匹配到可用视频流：可能是站点要求登录态（请点击「同步 Edge Cookies」登录）或本机缺少 Node.js / Deno 运行时。"
+    if "unsupported url" in low:
+        return "暂不支持该链接格式，请确认复制的是完整的视频页面地址。"
+    return ""
+
+
+def _parse_ytdlp_opts(args: list[str]) -> tuple[dict[str, Any], list[str]]:
+    try:
+        parsed = yt_dlp.parse_options(args)
+    except SystemExit as e:
+        raise ValueError(f"yt-dlp 参数解析失败（代码 {e.code}），请检查「额外参数」设置") from None
+    except optparse.OptParseError as e:
+        last = str(e).strip().splitlines()[-1]
+        raise ValueError(f"yt-dlp 参数错误：{last}") from None
+    return dict(parsed.ydl_opts), list(parsed.urls)
+
+
+def _guess_mime(data: bytes) -> str:
+    if data[:8] == b"\x89PNG\r\n\x1a\n":
+        return "image/png"
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "image/webp"
+    if data[:3] == b"GIF":
+        return "image/gif"
+    return "image/jpeg"
+
+
+def _cache_thumbnail(url: str, data: bytes) -> tuple[str, str]:
+    """Save thumbnail locally and return (local_path, data_uri)."""
+    if not data or len(data) > 4 * 1024 * 1024:
+        return "", ""
+    mime = _guess_mime(data)
+    ext = {"image/png": "png", "image/webp": "webp", "image/gif": "gif"}.get(mime, "jpg")
+    digest = hashlib.sha1(url.encode("utf-8", errors="ignore")).hexdigest()[:16]
+    dest = thumbs_dir() / f"{digest}.{ext}"
+    try:
+        dest.write_bytes(data)
+    except OSError:
+        pass
+    b64 = base64.b64encode(data).decode("ascii")
+    return str(dest), f"data:{mime};base64,{b64}"
+
+
+def load_thumb_data_uri(path_str: str) -> str:
+    if not path_str:
+        return ""
+    p = Path(path_str)
+    if not p.is_file():
+        return ""
+    try:
+        data = p.read_bytes()
+        if len(data) > 4 * 1024 * 1024:
+            return ""
+        mime = _guess_mime(data)
+        return f"data:{mime};base64,{base64.b64encode(data).decode('ascii')}"
+    except OSError:
+        return ""
+
+
+class _UserCancelled(DownloadCancelled):
+    msg = "用户已取消"
+
+    def __init__(self) -> None:
+        super().__init__(self.msg)
+
+
+class _YdlLogger:
+    def __init__(self, emit: Callable[[str, str], None]):
+        self._emit = emit
+        self.last_error = ""
+
+    def debug(self, msg: str) -> None:
+        s = clean_text(msg)
+        if not s:
+            return
+        if s.startswith("[download]") and "%" in s and "ETA" in s:
+            return
+        if s.startswith("[debug]"):
+            self._emit("debug", s)
+        else:
+            self._emit("info", s)
+
+    def info(self, msg: str) -> None:
+        s = clean_text(msg)
+        if s:
+            self._emit("info", s)
+
+    def warning(self, msg: str) -> None:
+        s = clean_text(msg)
+        if s:
+            self._emit("warning", s)
+
+    def error(self, msg: str) -> None:
+        s = clean_text(msg)
+        if s:
+            self.last_error = s
+            self._emit("error", s)
+
+
+@dataclass
+class DownloadTask:
+    id: int
+    url: str
+    args: list[str]
+    title: str
+    uploader: str
+    duration_str: str
+    quality_tag: str
+    fmt_label: str
+    output_dir: str
+    thumb_data: str = ""
+    thumb_path: str = ""
+    state: str = "queued"  # queued | running | postprocessing | finished | error | cancelled
+    status_text: str = "等待下载..."
+    percent: float = 0.0
+    downloaded_bytes: int = 0
+    total_bytes: int = 0
+    size_text: str = ""
+    speed_text: str = ""
+    eta_text: str = ""
+    filepath: str = ""
+    subtitle_path: str = ""
+    translate_subs: bool = False
+    translate_target_lang: str = "zh-CN"
+    translate_mode: str = "bilingual"
+    embed_subs: bool = False
+    error: str = ""
+    hint: str = ""
+    created_at: int = field(default_factory=lambda: int(time.time()))
+    cancel_event: threading.Event = field(default_factory=threading.Event, repr=False)
+
+    def to_public(self) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "url": self.url,
+            "title": self.title,
+            "uploader": self.uploader,
+            "duration_str": self.duration_str,
+            "quality_tag": self.quality_tag,
+            "fmt_label": self.fmt_label,
+            "output_dir": self.output_dir,
+            "thumb_data": self.thumb_data,
+            "state": self.state,
+            "status_text": self.status_text,
+            "percent": round(float(self.percent or 0.0), 1),
+            "downloaded_bytes": self.downloaded_bytes,
+            "total_bytes": self.total_bytes,
+            "size_text": self.size_text,
+            "speed_text": self.speed_text,
+            "eta_text": self.eta_text,
+            "filepath": self.filepath,
+            "subtitle_path": self.subtitle_path,
+            "error": self.error,
+            "hint": self.hint,
+            "created_at": self.created_at,
+        }
+
+
+class DownloadEngine:
+    def __init__(
+        self,
+        settings: Settings,
+        history: JsonListStore,
+        on_event: Callable[[str, dict[str, Any]], None],
+    ):
+        self.settings = settings
+        self.history = history
+        self._emit = on_event
+        self._lock = threading.RLock()
+        self._tasks: list[DownloadTask] = []
+        self._next_id = 1
+        self._logs: deque[dict[str, str]] = deque(maxlen=600)
+        self._parse_seq = 0
+        self._shutdown = False
+
+    # --------------------------------------------------------------- logging
+    def log(self, level: str, message: str, prefix: str = "") -> None:
+        entry = {
+            "ts": time.strftime("%H:%M:%S"),
+            "level": level,
+            "text": f"{prefix}{message}",
+        }
+        with self._lock:
+            self._logs.append(entry)
+        self._emit("log", entry)
+
+    def get_logs(self) -> list[dict[str, str]]:
+        with self._lock:
+            return list(self._logs)
+
+    def clear_logs(self) -> None:
+        with self._lock:
+            self._logs.clear()
+
+    # --------------------------------------------------------------- parse
+    def parse_url_async(self, raw_text: str) -> dict[str, Any]:
+        urls = extract_urls(raw_text)
+        if not urls:
+            return {"ok": False, "error": "请输入有效的视频链接"}
+        url = urls[0]
+        with self._lock:
+            self._parse_seq += 1
+            seq = self._parse_seq
+        t = threading.Thread(target=self._run_parse, args=(seq, url), daemon=True)
+        t.start()
+        return {"ok": True, "url": url, "seq": seq, "total_urls": len(urls)}
+
+    def _run_parse(self, seq: int, url: str) -> None:
+        def send_prog(pct: int, msg: str) -> None:
+            if seq == self._parse_seq:
+                self._emit("parse_progress", {"seq": seq, "percent": pct, "message": msg, "active": True})
+
+        send_prog(15, "正在连接平台并提取视频元数据...")
+        self.log("app", f"开始解析：{url}", "[解析] ")
+        try:
+            args = network_args(self.settings) + [
+                "--flat-playlist",
+                "--skip-download",
+                "--yes-playlist" if self.settings.yes_playlist else "--no-playlist",
+            ]
+            opts, _ = _parse_ytdlp_opts(args)
+            logger = _YdlLogger(lambda lvl, m: self.log(lvl, m, "[解析] "))
+            opts.update(logger=logger, noprogress=True)
+
+            send_prog(38, "正在获取视频清晰度与音轨信息...")
+            with yt_dlp.YoutubeDL(opts) as ydl:
+                resolved_url = resolve_douyin_url(url, ydl)
+                info = ydl.extract_info(resolved_url, download=False)
+                if info is None:
+                    raise RuntimeError(logger.last_error or "未能获取到视频信息")
+                info = ydl.sanitize_info(info)
+
+                send_prog(72, "正在加载封面预览与计算体积...")
+                thumb_url = info.get("thumbnail") or ""
+                if not thumb_url:
+                    thumbs = info.get("thumbnails") or []
+                    if thumbs:
+                        thumb_url = thumbs[-1].get("url") or ""
+                thumb_path, thumb_data = "", ""
+                if thumb_url:
+                    try:
+                        with ydl.urlopen(thumb_url) as resp:
+                            thumb_path, thumb_data = _cache_thumbnail(thumb_url, resp.read())
+                    except Exception:
+                        thumb_path, thumb_data = "", ""
+
+            if seq != self._parse_seq:
+                return
+
+            is_playlist = info.get("_type") == "playlist" or (
+                isinstance(info.get("entries"), list) and len(info.get("entries") or []) > 0
+            )
+            title = info.get("title") or url
+            uploader = info.get("uploader") or info.get("channel") or info.get("extractor_key") or ""
+            extractor = info.get("extractor_key") or info.get("extractor") or ""
+
+            if is_playlist:
+                raw_entries = [e for e in (info.get("entries") or []) if isinstance(e, dict)]
+                entries = []
+                for idx, e in enumerate(raw_entries, 1):
+                    eurl = e.get("url") or e.get("webpage_url") or e.get("original_url") or ""
+                    if eurl and not re.match(r"^[a-z]+://", eurl, re.I):
+                        eurl = e.get("webpage_url") or e.get("original_url") or eurl
+                    entries.append({
+                        "index": e.get("playlist_index") or idx,
+                        "title": e.get("title") or eurl,
+                        "url": eurl,
+                        "duration": e.get("duration") or 0,
+                        "duration_str": e.get("duration_string") or fmt_duration(e.get("duration")),
+                        "uploader": e.get("uploader") or uploader,
+                    })
+                result = {
+                    "seq": seq,
+                    "is_playlist": True,
+                    "url": info.get("webpage_url") or url,
+                    "title": title,
+                    "uploader": uploader,
+                    "extractor": extractor,
+                    "thumb_data": thumb_data,
+                    "thumb_path": thumb_path,
+                    "entry_count": len(entries),
+                    "entries": entries,
+                }
+            else:
+                formats, raw_formats = extract_format_options(
+                    info,
+                    container=self.settings.container,
+                    prefer_compat=self.settings.prefer_compat,
+                )
+                primary_size = 0
+                if formats["video"]:
+                    primary_size = formats["video"][0].get("size_bytes") or 0
+                upload_date = str(info.get("upload_date") or "")
+                if len(upload_date) == 8 and upload_date.isdigit():
+                    upload_date = f"{upload_date[:4]}-{upload_date[4:6]}-{upload_date[6:]}"
+                dur_str = fmt_duration(info.get("duration")) or info.get("duration_string") or ""
+                manual_subs = [k for k in (info.get("subtitles") or {}).keys() if k != "live_chat"]
+                auto_subs = [k for k in (info.get("automatic_captions") or {}).keys() if k != "live_chat"]
+                sub_parts = []
+                if manual_subs:
+                    preview_langs = ", ".join(manual_subs[:4]) + ("..." if len(manual_subs) > 4 else "")
+                    sub_parts.append(f"官方字幕({preview_langs})")
+                if auto_subs:
+                    sub_parts.append(f"自动字幕({len(auto_subs)}语种)")
+                sub_summary = " / ".join(sub_parts)
+                result = {
+                    "seq": seq,
+                    "is_playlist": False,
+                    "url": info.get("webpage_url") or url,
+                    "id": info.get("id") or "",
+                    "title": title,
+                    "uploader": uploader,
+                    "extractor": extractor,
+                    "duration": info.get("duration") or 0,
+                    "duration_str": dur_str,
+                    "upload_date": upload_date,
+                    "view_count": info.get("view_count"),
+                    "size_text": fmt_bytes(primary_size),
+                    "thumb_data": thumb_data,
+                    "thumb_path": thumb_path,
+                    "formats": formats,
+                    "raw_formats": raw_formats,
+                    "has_subtitles": bool(manual_subs or auto_subs),
+                    "subtitles_summary": sub_summary,
+                }
+
+            send_prog(100, "解析完成")
+            self.log("app", f"解析成功：{title}", "[解析] ")
+            self._emit("parse_done", result)
+        except Exception as e:
+            if seq != self._parse_seq:
+                return
+            err = clean_text(getattr(e, "msg", None) or str(e)) or "解析失败"
+            hint = friendly_error_hint(err)
+            self.log("error", err, "[解析] ")
+            self._emit("parse_error", {
+                "seq": seq,
+                "url": url,
+                "error": err,
+                "hint": hint,
+                "needs_cookies": is_cookie_error(err),
+            })
+
+    # --------------------------------------------------------------- queue
+    def list_tasks(self) -> list[dict[str, Any]]:
+        with self._lock:
+            return [t.to_public() for t in self._tasks]
+
+    def enqueue(
+        self,
+        items: list[dict[str, Any]],
+        selected_format: dict[str, Any] | None = None,
+        single_item: bool = False,
+    ) -> list[dict[str, Any]]:
+        out_dir = self.settings.output_dir
+        os.makedirs(out_dir, exist_ok=True)
+        created: list[dict[str, Any]] = []
+        args = build_download_args(self.settings, selected_format, single_item=single_item)
+        q_tag = (selected_format or {}).get("quality_tag") or "自动"
+        f_label = (selected_format or {}).get("label") or "最佳画质"
+
+        with self._lock:
+            for item in items:
+                url = str(item.get("url") or "").strip()
+                if not url:
+                    continue
+                tid = self._next_id
+                self._next_id += 1
+                task = DownloadTask(
+                    id=tid,
+                    url=url,
+                    args=list(args),
+                    title=str(item.get("title") or url),
+                    uploader=str(item.get("uploader") or ""),
+                    duration_str=str(item.get("duration_str") or ""),
+                    quality_tag=q_tag,
+                    fmt_label=f_label,
+                    output_dir=out_dir,
+                    thumb_data=str(item.get("thumb_data") or ""),
+                    thumb_path=str(item.get("thumb_path") or ""),
+                    size_text=str(item.get("size_text") or ""),
+                    translate_subs=bool(self.settings.translate_subs),
+                    translate_target_lang=str(self.settings.translate_target_lang or "zh-CN"),
+                    translate_mode=str(self.settings.translate_mode or "bilingual"),
+                    embed_subs=bool(self.settings.embed_subs),
+                )
+                self._tasks.insert(0, task)
+                created.append(task.to_public())
+                self.log("app", f"加入队列：{task.title} ({q_tag})", f"[#{tid}] ")
+
+        self._emit_queue()
+        self._schedule()
+        return created
+
+    def _emit_queue(self) -> None:
+        self._emit("queue_update", {"tasks": self.list_tasks()})
+
+    def _emit_task(self, task: DownloadTask) -> None:
+        self._emit("task_update", task.to_public())
+
+    def _schedule(self) -> None:
+        if self._shutdown:
+            return
+        to_start: list[DownloadTask] = []
+        with self._lock:
+            running = sum(1 for t in self._tasks if t.state in ("running", "postprocessing"))
+            # Start oldest queued task first (list is newest-first)
+            for t in reversed(self._tasks):
+                if running >= self.settings.max_concurrent:
+                    break
+                if t.state == "queued":
+                    t.state = "running"
+                    t.status_text = "准备下载..."
+                    t.error = ""
+                    t.hint = ""
+                    t.percent = 0.0
+                    t.cancel_event.clear()
+                    to_start.append(t)
+                    running += 1
+        for t in to_start:
+            self._emit_task(t)
+            threading.Thread(target=self._run_download, args=(t,), daemon=True).start()
+
+    def _run_download(self, task: DownloadTask) -> None:
+        logger = _YdlLogger(lambda lvl, m: self.log(lvl, m, f"[#{task.id}] "))
+        self.log("app", f"开始下载：{task.title}", f"[#{task.id}] ")
+        last_push = 0.0
+        filepath = ""
+
+        def push(force: bool = False) -> None:
+            nonlocal last_push
+            now = time.monotonic()
+            if force or now - last_push >= 0.18:
+                last_push = now
+                self._emit_task(task)
+
+        def progress_hook(d: dict[str, Any]) -> None:
+            nonlocal filepath
+            if task.cancel_event.is_set() or self._shutdown:
+                raise _UserCancelled()
+            info = d.get("info_dict") or {}
+            if info:
+                if task.title == task.url and info.get("title"):
+                    task.title = str(info["title"])
+                if not task.uploader and (info.get("uploader") or info.get("channel")):
+                    task.uploader = str(info.get("uploader") or info.get("channel"))
+                if not task.duration_str and info.get("duration"):
+                    task.duration_str = fmt_duration(info.get("duration"))
+
+            st = d.get("status")
+            if st == "downloading":
+                total = int(d.get("total_bytes") or d.get("total_bytes_estimate") or 0)
+                done = int(d.get("downloaded_bytes") or 0)
+                pct = 0.0
+                if total > 0:
+                    pct = min(99.9, (done / total) * 100.0)
+                elif d.get("fragment_count"):
+                    pct = min(99.9, ((d.get("fragment_index") or 0) / d["fragment_count"]) * 100.0)
+                task.state = "running"
+                task.percent = pct
+                task.downloaded_bytes = done
+                task.total_bytes = total
+                task.size_text = f"{fmt_bytes(done)} / {fmt_bytes(total)}" if total else fmt_bytes(done)
+                spd = d.get("speed")
+                task.speed_text = f"{fmt_bytes(spd)}/s" if spd else ""
+                task.eta_text = fmt_duration(d.get("eta"))
+                vc, ac = info.get("vcodec"), info.get("acodec")
+                stream_tag = "音频" if vc == "none" else ("视频" if ac == "none" else "")
+                task.status_text = f"下载中 ({stream_tag})" if stream_tag else "下载中"
+                push()
+            elif st == "finished":
+                filepath = d.get("filename") or filepath
+                total = int(d.get("total_bytes") or d.get("downloaded_bytes") or task.total_bytes or 0)
+                task.total_bytes = total
+                task.downloaded_bytes = total
+                task.percent = 100.0
+                if total:
+                    task.size_text = fmt_bytes(total)
+                task.speed_text = ""
+                task.eta_text = ""
+                task.state = "postprocessing"
+                task.status_text = "正在后处理..."
+                push(force=True)
+
+        def pp_hook(d: dict[str, Any]) -> None:
+            nonlocal filepath
+            if task.cancel_event.is_set() or self._shutdown:
+                raise _UserCancelled()
+            info = d.get("info_dict") or {}
+            st = d.get("status")
+            if st == "started":
+                pp = d.get("postprocessor") or ""
+                task.state = "postprocessing"
+                task.status_text = f"{PP_LABELS.get(pp, pp or '处理中')}..."
+                push(force=True)
+            elif st == "finished":
+                fp = info.get("filepath") or info.get("_filename")
+                if fp:
+                    filepath = fp
+
+        try:
+            opts, _ = _parse_ytdlp_opts(task.args + [task.url])
+            opts.update(
+                logger=logger,
+                noprogress=True,
+                progress_hooks=[progress_hook],
+                postprocessor_hooks=[pp_hook],
+            )
+            with yt_dlp.YoutubeDL(opts) as ydl:
+                dl_url = resolve_douyin_url(task.url, ydl)
+                ret = ydl.download([dl_url])
+
+            if task.cancel_event.is_set() or self._shutdown:
+                task.state = "cancelled"
+                task.status_text = "已取消"
+                task.speed_text = task.eta_text = ""
+                self.log("warning", "任务已取消", f"[#{task.id}] ")
+            elif ret:
+                err = logger.last_error or f"下载返回错误码 {ret}"
+                task.state = "error"
+                task.status_text = "下载失败"
+                task.error = err
+                task.hint = friendly_error_hint(err)
+                task.speed_text = task.eta_text = ""
+                self.log("error", err, f"[#{task.id}] ")
+            else:
+                if filepath and os.path.exists(filepath):
+                    task.filepath = filepath
+
+                # Post-download subtitle translation (if enabled and video has downloaded subtitles)
+                if task.translate_subs and task.filepath and not task.cancel_event.is_set():
+                    self._post_translate_subtitles(task, push)
+
+                task.state = "finished"
+                task.percent = 100.0
+                task.status_text = "已完成（含译文字幕）" if task.subtitle_path else "已完成"
+                task.speed_text = task.eta_text = ""
+                if task.filepath and os.path.exists(task.filepath):
+                    try:
+                        fsize = os.path.getsize(task.filepath)
+                        task.total_bytes = fsize
+                        task.size_text = fmt_bytes(fsize)
+                    except OSError:
+                        pass
+                self.log("app", f"下载完成：{task.title}", f"[#{task.id}] ")
+                self._record_history(task)
+        except DownloadCancelled:
+            if task.cancel_event.is_set() or self._shutdown:
+                task.state = "cancelled"
+                task.status_text = "已取消"
+            else:
+                task.state = "finished"
+                task.percent = 100.0
+                task.status_text = "已完成"
+                if filepath and os.path.exists(filepath):
+                    task.filepath = filepath
+                    self._record_history(task)
+            task.speed_text = task.eta_text = ""
+        except Exception as e:
+            if task.cancel_event.is_set() or self._shutdown:
+                task.state = "cancelled"
+                task.status_text = "已取消"
+            else:
+                err = clean_text(getattr(e, "msg", None) or str(e)) or logger.last_error or "未知错误"
+                task.state = "error"
+                task.status_text = "下载失败"
+                task.error = err
+                task.hint = friendly_error_hint(err)
+                self.log("error", err, f"[#{task.id}] ")
+                if not getattr(e, "msg", None) and not isinstance(e, ValueError):
+                    self.log("debug", traceback.format_exc(), f"[#{task.id}] ")
+            task.speed_text = task.eta_text = ""
+
+        self._emit_task(task)
+        self._schedule()
+
+    def _post_translate_subtitles(self, task: DownloadTask, push: Callable[[bool], None]) -> None:
+        subs = find_downloaded_subtitles(task.filepath)
+        if not subs:
+            self.log("info", "该视频未附带可下载的字幕文件，跳过字幕翻译", f"[#{task.id}] ")
+            return
+
+        # Prefer non-target language subtitle as source when possible
+        target = task.translate_target_lang
+        target_prefix = target.split("-")[0].lower()
+        src_sub = subs[0]
+        for cand in subs:
+            parts = cand.stem.lower().split(".")
+            lang_part = parts[-1] if len(parts) > 1 else ""
+            if lang_part and not lang_part.startswith(target_prefix):
+                src_sub = cand
+                break
+
+        target_label = TARGET_BY_CODE.get(target, {}).get("label", target)
+        task.state = "postprocessing"
+        task.status_text = f"正在翻译字幕 → {target_label}..."
+        push(True)
+        self.log("app", f"开始翻译字幕：{src_sub.name} → {target_label} ({task.translate_mode})", f"[#{task.id}] ")
+
+        def on_tr_prog(pct: int, msg: str) -> None:
+            task.status_text = f"翻译字幕 {pct}% ({target_label})"
+            push(False)
+
+        vp = Path(task.filepath)
+        suffix = f"bilingual.{target}" if task.translate_mode == "bilingual" else target
+        out_srt = vp.with_name(f"{vp.stem}.{suffix}.srt")
+        res = translate_subtitle_file(
+            src_sub,
+            target_lang=target,
+            mode=task.translate_mode,
+            proxy=self.settings.proxy,
+            out_path=out_srt,
+            on_progress=on_tr_prog,
+        )
+        if not res.get("ok"):
+            self.log("warning", f"字幕翻译未完成：{res.get('error')}", f"[#{task.id}] ")
+            return
+
+        task.subtitle_path = res["output_path"]
+        self.log(
+            "app",
+            f"字幕翻译完成（{res['cue_count']} 条 · {res['engine']}）：{Path(task.subtitle_path).name}",
+            f"[#{task.id}] ",
+        )
+
+        if task.embed_subs:
+            ff = find_ffmpeg(self.settings)
+            if ff:
+                task.status_text = "正在将译文字幕嵌入视频..."
+                push(True)
+                if embed_srt_into_video(task.filepath, task.subtitle_path, ff, target_lang=target):
+                    self.log("app", "已将翻译后的字幕嵌入视频文件", f"[#{task.id}] ")
+                else:
+                    self.log("warning", "译文字幕已保存为外挂 .srt 文件（嵌入视频封装未成功）", f"[#{task.id}] ")
+
+    def _record_history(self, task: DownloadTask) -> None:
+        rec = {
+            "id": f"h_{int(time.time() * 1000)}_{task.id}",
+            "url": task.url,
+            "title": task.title,
+            "uploader": task.uploader,
+            "duration_str": task.duration_str,
+            "quality_tag": task.quality_tag,
+            "size_text": task.size_text,
+            "filepath": task.filepath,
+            "output_dir": task.output_dir,
+            "thumb_path": task.thumb_path,
+            "created_at": int(time.time()),
+        }
+        self.history.prepend(rec)
+        rec_pub = dict(rec)
+        rec_pub["thumb_data"] = task.thumb_data or load_thumb_data_uri(task.thumb_path)
+        self._emit("history_added", rec_pub)
+
+    # --------------------------------------------------------------- controls
+    def cancel_task(self, task_id: int) -> None:
+        with self._lock:
+            t = next((x for x in self._tasks if x.id == task_id), None)
+            if not t:
+                return
+            if t.state in ("running", "postprocessing"):
+                t.cancel_event.set()
+                t.status_text = "正在取消..."
+                self._emit_task(t)
+            elif t.state == "queued":
+                t.state = "cancelled"
+                t.status_text = "已取消"
+                self._emit_task(t)
+        self._schedule()
+
+    def retry_task(self, task_id: int) -> None:
+        with self._lock:
+            t = next((x for x in self._tasks if x.id == task_id), None)
+            if not t or t.state in ("running", "postprocessing", "queued"):
+                return
+            t.state = "queued"
+            t.status_text = "等待重试..."
+            t.error = ""
+            t.hint = ""
+            t.percent = 0.0
+            t.speed_text = ""
+            t.eta_text = ""
+            t.cancel_event.clear()
+            self._emit_task(t)
+        self._schedule()
+
+    def remove_task(self, task_id: int) -> None:
+        with self._lock:
+            t = next((x for x in self._tasks if x.id == task_id), None)
+            if t and t.state in ("running", "postprocessing"):
+                t.cancel_event.set()
+            self._tasks = [x for x in self._tasks if x.id != task_id]
+        self._emit_queue()
+        self._schedule()
+
+    def clear_finished(self) -> None:
+        with self._lock:
+            self._tasks = [x for x in self._tasks if x.state not in ("finished", "cancelled", "error")]
+        self._emit_queue()
+
+    def active_count(self) -> int:
+        with self._lock:
+            return sum(1 for t in self._tasks if t.state in ("queued", "running", "postprocessing"))
+
+    def shutdown(self) -> None:
+        self._shutdown = True
+        with self._lock:
+            for t in self._tasks:
+                t.cancel_event.set()

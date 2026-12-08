@@ -1,0 +1,754 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>TikTok Down</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- ==================== TOP HEADER ==================== -->
+    <header class="top-bar">
+      <div class="brand-group">
+        <div class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 4v11" />
+            <path d="M7 10.5l5 5 5-5" />
+            <path d="M6 19.5h12" />
+          </svg>
+        </div>
+        <div class="brand-text">
+          <span class="brand-name">TIKTOK DOWN</span>
+          <div class="twin-badge" title="TikTok Down v1.0.0">
+            <span>TT</span><span>DL</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="header-right">
+        <nav class="nav-track" role="tablist" aria-label="主导航">
+          <button class="nav-pill active" data-tab="download" role="tab" aria-selected="true">
+            <span>解析下载</span>
+          </button>
+          <button class="nav-pill" data-tab="history" role="tab" aria-selected="false">
+            <span>下载历史</span>
+            <span class="nav-count" id="nav-history-count" hidden>0</span>
+          </button>
+          <button class="nav-pill" data-tab="favorites" role="tab" aria-selected="false">
+            <span>收藏夹</span>
+            <span class="nav-count" id="nav-fav-count" hidden>0</span>
+          </button>
+        </nav>
+
+        <button class="edge-pill-btn" id="btn-open-edge-sync" title="自动同步与管理 Edge 浏览器 Cookies">
+          <span class="edge-dot" id="header-edge-dot"></span>
+          <span>Edge Cookies</span>
+          <span class="edge-count" id="header-edge-count" hidden>0</span>
+        </button>
+
+        <button class="icon-circle-btn" id="btn-open-settings" title="偏好设置与网络代理">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="3" />
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+          </svg>
+        </button>
+      </div>
+    </header>
+
+    <!-- ==================== VIEW 1: DOWNLOAD WORKSPACE ==================== -->
+    <main class="workspace view-panel active" id="view-download">
+      <!-- LEFT PANEL: PARSE & FORMAT SELECTION -->
+      <section class="panel-shell left-panel">
+        <div class="left-scroll">
+          <div class="hero-block">
+            <div class="hero-title-row">
+              <h1>全平台视频下载</h1>
+              <span class="micro-pill">VIDEO</span>
+            </div>
+            <p class="hero-sub">粘贴视频链接或分享口令，即刻解析高清画质与无损音轨</p>
+          </div>
+
+          <!-- Recessed Link Input Well -->
+          <div class="input-well-wrap">
+            <div class="recessed-well">
+              <textarea
+                id="url-input"
+                rows="2"
+                spellcheck="false"
+                placeholder="在此处粘贴需要解析的视频链接或分享文案（支持多行批量）..."
+              ></textarea>
+              <button class="well-clear-btn" id="btn-clear-input" title="清空链接" hidden>
+                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
+                  <path d="M18 6L6 18M6 6l12 12" />
+                </svg>
+              </button>
+            </div>
+
+            <div class="input-actions">
+              <button class="neu-btn secondary-btn" id="btn-paste">
+                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                  <rect x="9" y="2" width="6" height="4" rx="1" />
+                  <path d="M8 4H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2h-2" />
+                </svg>
+                <span>粘贴链接</span>
+              </button>
+              <button class="neu-btn parse-btn" id="btn-parse">
+                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2" />
+                </svg>
+                <span id="btn-parse-text">解析视频信息</span>
+              </button>
+            </div>
+          </div>
+
+          <!-- Supported Platforms Strip -->
+          <div class="platform-strip">
+            <span class="strip-label">支持解析平台</span>
+            <div class="platform-chips">
+              <span class="platform-chip">
+                <svg viewBox="0 0 24 24" width="13" height="13" fill="currentColor"><path d="M16.6 5.8A4.8 4.8 0 0 1 15 2.5h-3.1v12.8a2.7 2.7 0 1 1-1.9-2.6V9.5a5.8 5.8 0 1 0 5 5.8V8.8a7.8 7.8 0 0 0 4.6 1.5V7.2a4.8 4.8 0 0 1-3-1.4z"/></svg>
+                抖音
+              </span>
+              <span class="platform-chip">
+                <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="4" width="16" height="16" rx="4"/><path d="M8 12h8M12 8v8"/></svg>
+                小红书
+              </span>
+              <span class="platform-chip">
+                <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="3" y="6" width="18" height="13" rx="3"/><path d="M8 3l2 3M16 3l-2 3M9 12v2M15 12v2"/></svg>
+                B站
+              </span>
+              <span class="platform-chip">
+                <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2"><rect x="2.5" y="5.5" width="19" height="13" rx="3.5"/><polygon points="10 9.5 15.5 12 10 14.5" fill="currentColor" stroke="none"/></svg>
+                YouTube
+              </span>
+              <span class="platform-chip">
+                <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="5"/><circle cx="12" cy="12" r="4"/><circle cx="17.5" cy="6.5" r="1" fill="currentColor" stroke="none"/></svg>
+                Instagram
+              </span>
+              <span class="platform-chip subtle">1000+ 站点</span>
+            </div>
+          </div>
+
+          <!-- Parse Result Preview Section -->
+          <div class="section-head">
+            <span class="section-title">解析结果预览</span>
+            <div class="section-head-actions">
+              <span class="batch-pill" id="batch-indicator" hidden>批量模式 · 0 个链接</span>
+              <button class="text-pill-btn" id="btn-raw-formats" hidden>查看全部原始流</button>
+            </div>
+          </div>
+
+          <!-- Single Video Preview OR Idle OR Error OR Playlist -->
+          <div class="preview-area" id="preview-area">
+            <!-- Idle placeholder -->
+            <div class="preview-idle" id="preview-idle">
+              <div class="dial-emblem" aria-hidden="true">
+                <div class="dial-tick t1"></div>
+                <div class="dial-tick t2"></div>
+                <div class="dial-tick t3"></div>
+                <div class="dial-tick t4"></div>
+                <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                  <polygon points="8 5 19 12 8 19 8 5" />
+                </svg>
+              </div>
+              <div class="idle-copy">
+                <div class="idle-title">等待解析视频链接</div>
+                <div class="idle-desc">点击「解析视频信息」查看真实清晰度与体积，或直接选择下方规格后一键极速下载</div>
+              </div>
+            </div>
+
+            <!-- Parse Error Card -->
+            <div class="preview-error" id="preview-error" hidden>
+              <div class="err-head">
+                <span class="err-dot"></span>
+                <strong>解析未成功</strong>
+                <button class="text-pill-btn primary-pill" id="btn-err-sync-edge" hidden>同步 Edge Cookies 并重试</button>
+                <button class="text-pill-btn" id="btn-err-settings">设置 / 代理</button>
+              </div>
+              <p class="err-hint" id="preview-err-hint"></p>
+              <p class="err-raw" id="preview-err-raw"></p>
+            </div>
+
+            <!-- Single Video Preview Card -->
+            <div class="preview-card" id="preview-video" hidden>
+              <div class="preview-thumb-box">
+                <img id="preview-thumb" alt="视频封面" />
+                <div class="thumb-fallback" id="preview-thumb-fallback">
+                  <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="3" y="5" width="18" height="14" rx="3"/><polygon points="10 9 15 12 10 15" fill="currentColor" stroke="none"/></svg>
+                </div>
+                <span class="thumb-duration" id="preview-duration" hidden>00:00</span>
+                <button class="thumb-fav-btn" id="btn-preview-fav" title="添加到收藏夹">
+                  <svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor">
+                    <path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z"/>
+                  </svg>
+                </button>
+              </div>
+              <div class="preview-meta">
+                <div class="preview-title" id="preview-title"></div>
+                <div class="preview-creator">
+                  <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="12" cy="8" r="4"/><path d="M5 20a7 7 0 0 1 14 0"/></svg>
+                  <span id="preview-uploader"></span>
+                  <span class="soft-tag" id="preview-extractor" hidden></span>
+                </div>
+                <div class="preview-stats">
+                  <span class="stat-item" id="preview-stat-dur"></span>
+                  <span class="stat-item" id="preview-stat-size"></span>
+                  <span class="stat-item" id="preview-stat-date"></span>
+                  <span class="stat-item" id="preview-stat-subs"></span>
+                </div>
+              </div>
+            </div>
+
+            <!-- Playlist Preview Card -->
+            <div class="playlist-card" id="preview-playlist" hidden>
+              <div class="playlist-head">
+                <div>
+                  <div class="playlist-title" id="playlist-title"></div>
+                  <div class="playlist-sub" id="playlist-sub"></div>
+                </div>
+                <div class="playlist-head-btns">
+                  <button class="text-pill-btn" id="btn-pl-all">全选</button>
+                  <button class="text-pill-btn" id="btn-pl-none">全不选</button>
+                </div>
+              </div>
+              <div class="playlist-list" id="playlist-list"></div>
+            </div>
+          </div>
+
+          <!-- Two-Column Format Selector -->
+          <div class="format-columns">
+            <div class="format-col">
+              <div class="format-col-title">视频格式</div>
+              <div class="format-list" id="video-formats"></div>
+            </div>
+            <div class="format-col">
+              <div class="format-col-title">纯音频格式</div>
+              <div class="format-list" id="audio-formats"></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Primary Sculpted Download CTA + Compact Subtitle/Translation Strip -->
+        <div class="cta-dock">
+          <div class="sub-quick-bar">
+            <div class="sub-quick-left">
+              <label class="sub-chip-toggle">
+                <input type="checkbox" id="quick-write-subs" />
+                <span>下载字幕</span>
+              </label>
+              <label class="sub-chip-toggle">
+                <input type="checkbox" id="quick-translate-subs" />
+                <span>字幕翻译</span>
+              </label>
+              <select class="mini-select" id="quick-translate-lang" title="翻译目标语言"></select>
+              <select class="mini-select" id="quick-translate-mode" title="字幕输出模式">
+                <option value="bilingual">双语字幕</option>
+                <option value="translated">仅译文</option>
+              </select>
+            </div>
+            <button type="button" class="text-pill-btn" id="btn-quick-local-sub" title="选择电脑中已有的 .srt / .vtt 字幕文件进行翻译">
+              翻译本地字幕
+            </button>
+          </div>
+          <button class="cta-primary-btn" id="btn-download">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 3v12" />
+              <path d="M7 10.5l5 5 5-5" />
+              <path d="M5 19.5h14" />
+            </svg>
+            <span id="btn-download-label">立即下载所选资源</span>
+          </button>
+        </div>
+      </section>
+
+      <!-- RIGHT PANEL: TASK QUEUE -->
+      <aside class="panel-shell right-panel">
+        <div class="queue-header">
+          <div class="queue-title-wrap">
+            <h2>任务队列</h2>
+            <span class="status-pill" id="queue-active-pill">空闲</span>
+          </div>
+          <div class="queue-actions">
+            <button class="icon-circle-sm" id="btn-clear-done" title="清除已完成/已取消任务">
+              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M3 6h18" />
+                <path d="M8 6V4h8v2" />
+                <path d="M6 6l1 14h10l1-14" />
+              </svg>
+            </button>
+          </div>
+        </div>
+
+        <div class="queue-list" id="queue-list"></div>
+
+        <div class="queue-empty" id="queue-empty">
+          <div class="dial-emblem small" aria-hidden="true">
+            <div class="dial-tick t1"></div>
+            <div class="dial-tick t2"></div>
+            <div class="dial-tick t3"></div>
+            <div class="dial-tick t4"></div>
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
+              <path d="M12 6v6l4 2" />
+            </svg>
+          </div>
+          <div class="empty-title">暂无进行中的任务</div>
+          <div class="empty-sub">下载任务将在这里实时显示进度与网速</div>
+        </div>
+      </aside>
+    </main>
+
+    <!-- ==================== VIEW 2: DOWNLOAD HISTORY ==================== -->
+    <main class="single-view view-panel" id="view-history">
+      <section class="panel-shell full-panel">
+        <div class="panel-toolbar">
+          <div class="toolbar-left">
+            <h2>下载历史</h2>
+            <span class="soft-tag" id="history-count-tag">0 条记录</span>
+          </div>
+          <div class="toolbar-right">
+            <div class="search-pill">
+              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
+              <input type="text" id="history-search" placeholder="搜索标题、作者或清晰度..." />
+            </div>
+            <button class="neu-btn sm-btn" id="btn-clear-history">清空历史</button>
+          </div>
+        </div>
+        <div class="records-list" id="history-list"></div>
+        <div class="panel-empty" id="history-empty" hidden>
+          <div class="empty-title">还没有下载记录</div>
+          <div class="empty-sub">完成下载后，文件信息会自动归档到这里，支持一键播放与定位</div>
+        </div>
+      </section>
+    </main>
+
+    <!-- ==================== VIEW 3: FAVORITES ==================== -->
+    <main class="single-view view-panel" id="view-favorites">
+      <section class="panel-shell full-panel">
+        <div class="panel-toolbar">
+          <div class="toolbar-left">
+            <h2>收藏夹</h2>
+            <span class="soft-tag" id="fav-count-tag">0 个收藏</span>
+          </div>
+          <div class="toolbar-right">
+            <div class="search-pill">
+              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
+              <input type="text" id="fav-search" placeholder="搜索已收藏的视频..." />
+            </div>
+          </div>
+        </div>
+        <div class="records-list" id="favorites-list"></div>
+        <div class="panel-empty" id="favorites-empty" hidden>
+          <div class="empty-title">收藏夹还是空的</div>
+          <div class="empty-sub">在解析预览封面右上角点击心形图标，即可收藏常用视频或待下载资源</div>
+        </div>
+      </section>
+    </main>
+
+    <!-- ==================== BOTTOM STATUS DOCK ==================== -->
+    <footer class="footer-dock">
+      <div class="footer-left">
+        <div class="footer-status-row">
+          <span class="status-dot" id="footer-dot"></span>
+          <span class="footer-status-text" id="footer-status-text">link</span>
+          <button type="button" class="footer-update-pill" id="btn-footer-update" hidden>更新 yt-dlp</button>
+          <span class="footer-pct" id="footer-pct" hidden>0%</span>
+        </div>
+        <div class="footer-track" id="footer-track" hidden>
+          <div class="footer-fill" id="footer-fill"></div>
+        </div>
+      </div>
+
+      <div class="footer-right">
+        <span class="disk-info" id="footer-disk">
+          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.9"><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v14c0 1.66 3.58 3 8 3s8-1.34 8-3V5"/><path d="M4 12c0 1.66 3.58 3 8 3s8-1.34 8-3"/></svg>
+          <span id="disk-free-text">存储空间: --</span>
+        </span>
+        <button class="path-chip" id="btn-open-outdir" title="点击打开保存目录">
+          <span id="footer-outdir">--</span>
+        </button>
+        <button class="neu-btn xs-btn" id="btn-choose-outdir">
+          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+          <span>选择保存目录</span>
+        </button>
+      </div>
+    </footer>
+  </div>
+
+  <!-- ==================== SETTINGS MODAL ==================== -->
+  <div class="modal-backdrop" id="settings-modal" hidden>
+    <div class="modal-sheet">
+      <div class="modal-header">
+        <div>
+          <h3>偏好设置</h3>
+          <p class="modal-sub" id="settings-env-sub">yt-dlp · FFmpeg 检测中...</p>
+        </div>
+        <button class="icon-circle-sm" id="btn-close-settings" title="关闭">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M18 6L6 18M6 6l12 12"/></svg>
+        </button>
+      </div>
+
+      <div class="modal-tabs" role="tablist">
+        <button class="modal-tab active" data-stab="general">常规与输出</button>
+        <button class="modal-tab" data-stab="post">字幕与后处理</button>
+        <button class="modal-tab" data-stab="network">网络与 Cookies</button>
+        <button class="modal-tab" data-stab="logs">诊断日志</button>
+      </div>
+
+      <div class="modal-body">
+        <!-- Tab 1: General -->
+        <div class="stab-pane active" id="stab-general">
+          <div class="field-row">
+            <label>保存目录</label>
+            <div class="field-inline">
+              <input type="text" class="neu-input" id="set-output-dir" />
+              <button class="neu-btn xs-btn" id="btn-set-outdir">浏览</button>
+            </div>
+          </div>
+          <div class="field-row">
+            <label>文件名模板</label>
+            <select class="neu-select" id="set-template"></select>
+          </div>
+          <div class="field-grid-2">
+            <div class="field-row">
+              <label>视频封装格式</label>
+              <select class="neu-select" id="set-container">
+                <option value="mp4">MP4（推荐，兼容性最佳）</option>
+                <option value="mkv">MKV（支持多音轨/字幕封装）</option>
+                <option value="webm">WebM</option>
+                <option value="auto">自动保持原封装</option>
+              </select>
+            </div>
+            <div class="field-row">
+              <label>同时下载任务数</label>
+              <input type="number" class="neu-input" id="set-max-concurrent" min="1" max="6" />
+            </div>
+          </div>
+          <div class="toggle-group">
+            <label class="toggle-item">
+              <div>
+                <div class="toggle-title">优先 H.264 / AAC 编码</div>
+                <div class="toggle-desc">防止部分播放器或剪辑软件无法打开 AV1 / VP9 视频</div>
+              </div>
+              <input type="checkbox" class="neu-switch" id="set-prefer-compat" />
+            </label>
+            <label class="toggle-item">
+              <div>
+                <div class="toggle-title">粘贴单个链接后自动解析</div>
+                <div class="toggle-desc">点击「粘贴链接」按钮时，若剪贴板为单个链接则自动开始解析</div>
+              </div>
+              <input type="checkbox" class="neu-switch" id="set-auto-parse" />
+            </label>
+            <label class="toggle-item">
+              <div>
+                <div class="toggle-title">解析整个播放列表</div>
+                <div class="toggle-desc">当链接同时包含单视频与播放列表参数时，优先展开完整列表</div>
+              </div>
+              <input type="checkbox" class="neu-switch" id="set-yes-playlist" />
+            </label>
+            <label class="toggle-item">
+              <div>
+                <div class="toggle-title">跳过已下载过的视频（下载存档）</div>
+                <div class="toggle-desc">自动记录视频 ID，避免重复下载相同资源</div>
+              </div>
+              <input type="checkbox" class="neu-switch" id="set-use-archive" />
+            </label>
+          </div>
+
+          <!-- yt-dlp Kernel Auto-Update Card -->
+          <div class="updater-card">
+            <div class="updater-top">
+              <div>
+                <div class="toggle-title">yt-dlp 解析内核自动更新</div>
+                <div class="toggle-desc" id="set-updater-status">当前内核版本检测中...</div>
+              </div>
+              <div class="updater-btns">
+                <button type="button" class="neu-btn xs-btn" id="btn-check-ytdlp">检查更新</button>
+                <button type="button" class="neu-btn xs-btn" id="btn-install-ytdlp">更新到最新</button>
+                <button type="button" class="text-pill-btn primary-pill" id="btn-restart-app" hidden>立即重启生效</button>
+              </div>
+            </div>
+            <label class="updater-check-row">
+              <input type="checkbox" class="neu-switch" id="set-auto-update-ytdlp" />
+              <span>每次打开软件时自动检查并更新到最新 yt-dlp（推荐）</span>
+            </label>
+          </div>
+        </div>
+
+        <!-- Tab 2: Post-processing -->
+        <div class="stab-pane" id="stab-post">
+          <div class="toggle-group">
+            <label class="toggle-item">
+              <div>
+                <div class="toggle-title">下载外挂字幕</div>
+                <div class="toggle-desc">获取官方字幕文件（如 .srt / .vtt）</div>
+              </div>
+              <input type="checkbox" class="neu-switch" id="set-write-subs" />
+            </label>
+            <label class="toggle-item">
+              <div>
+                <div class="toggle-title">包含自动生成字幕</div>
+                <div class="toggle-desc">无官方字幕时抓取平台 AI 自动字幕</div>
+              </div>
+              <input type="checkbox" class="neu-switch" id="set-write-auto-subs" />
+            </label>
+            <label class="toggle-item">
+              <div>
+                <div class="toggle-title">将字幕嵌入视频文件</div>
+                <div class="toggle-desc">需要 FFmpeg 支持</div>
+              </div>
+              <input type="checkbox" class="neu-switch" id="set-embed-subs" />
+            </label>
+          </div>
+          <div class="field-row" style="margin-top: 10px;">
+            <label>字幕语言匹配（自动下载的源语言）</label>
+            <input type="text" class="neu-input" id="set-sub-langs" placeholder="zh.*,en.*,ja.*,ko.* (填写 all 下载全部)" />
+          </div>
+          <div class="toggle-item" style="margin-top: 10px;">
+            <div>
+              <div class="toggle-title">自动翻译字幕（支持多语种互译）</div>
+              <div class="toggle-desc">下载字幕后自动翻译成目标语言（生成 .srt；若勾选上方嵌入字幕则一并写入视频）</div>
+            </div>
+            <input type="checkbox" class="neu-switch" id="set-translate-subs" />
+          </div>
+          <div class="field-grid-2" style="margin-top: 8px;">
+            <div class="field-row">
+              <label>翻译目标语言</label>
+              <select class="neu-select" id="set-translate-lang"></select>
+            </div>
+            <div class="field-row">
+              <label>字幕输出形式</label>
+              <select class="neu-select" id="set-translate-mode">
+                <option value="bilingual">双语字幕（译文 + 原文，推荐）</option>
+                <option value="translated">仅保留译文字幕</option>
+              </select>
+            </div>
+          </div>
+          <div style="display:flex;align-items:center;justify-content:space-between;margin-top:8px;">
+            <span style="font-size:12px;color:var(--ink-3);">也可以直接翻译本地已有的 .srt / .vtt 字幕文件</span>
+            <button type="button" class="neu-btn xs-btn" id="btn-settings-local-sub">选择本地字幕翻译…</button>
+          </div>
+          <div class="toggle-group" style="margin-top: 12px;">
+            <label class="toggle-item">
+              <div>
+                <div class="toggle-title">嵌入视频封面图</div>
+                <div class="toggle-desc">将缩略图写入 MP4/MP3/FLAC 文件封面</div>
+              </div>
+              <input type="checkbox" class="neu-switch" id="set-embed-thumb" />
+            </label>
+            <label class="toggle-item">
+              <div>
+                <div class="toggle-title">写入视频元数据与章节</div>
+                <div class="toggle-desc">保存标题、作者、简介与分段章节标记</div>
+              </div>
+              <input type="checkbox" class="neu-switch" id="set-embed-meta" />
+            </label>
+            <label class="toggle-item">
+              <div>
+                <div class="toggle-title">自动移除赞助商片段（SponsorBlock）</div>
+                <div class="toggle-desc">仅对 YouTube 生效，自动剪除恰饭广告片段</div>
+              </div>
+              <input type="checkbox" class="neu-switch" id="set-sponsorblock" />
+            </label>
+          </div>
+        </div>
+
+        <!-- Tab 3: Network & Auth -->
+        <div class="stab-pane" id="stab-network">
+          <div class="toggle-item" style="margin-bottom: 4px;">
+            <div>
+              <div class="toggle-title">自动同步并启用 Edge Cookies（推荐）</div>
+              <div class="toggle-desc" id="set-edge-status-desc">解析与下载前自动同步保存内置 Edge 会话 Cookies，解决抖音、B站、YouTube 验证</div>
+            </div>
+            <div style="display:flex;align-items:center;gap:10px;">
+              <button type="button" class="neu-btn xs-btn" id="btn-settings-edge-center">管理同步</button>
+              <input type="checkbox" class="neu-switch" id="set-auto-edge" />
+            </div>
+          </div>
+          <div class="field-grid-2">
+            <div class="field-row">
+              <label>或直接读取其他浏览器 Cookies</label>
+              <select class="neu-select" id="set-cookies-browser">
+                <option value="">自动使用同步的 Edge Cookies</option>
+                <option value="firefox">Firefox</option>
+                <option value="edge">系统 Edge（需先关闭系统 Edge）</option>
+                <option value="chrome">Google Chrome</option>
+                <option value="brave">Brave</option>
+                <option value="vivaldi">Vivaldi</option>
+                <option value="opera">Opera</option>
+              </select>
+            </div>
+            <div class="field-row">
+              <label>或导入 cookies.txt 文件</label>
+              <div class="field-inline">
+                <input type="text" class="neu-input" id="set-cookies-file" placeholder="Netscape 格式 cookies.txt" />
+                <button class="neu-btn xs-btn" id="btn-pick-cookies">选择</button>
+              </div>
+            </div>
+          </div>
+          <div class="field-grid-2">
+            <div class="field-row">
+              <label>网络代理（HTTP / SOCKS5）</label>
+              <input type="text" class="neu-input" id="set-proxy" placeholder="如 http://127.0.0.1:7890" />
+            </div>
+            <div class="field-row">
+              <label>单任务限速</label>
+              <input type="text" class="neu-input" id="set-rate-limit" placeholder="留空不限速，如 5M、800K" />
+            </div>
+          </div>
+          <div class="field-grid-2">
+            <div class="field-row">
+              <label>分片并发数（加速 HLS/DASH）</label>
+              <input type="number" class="neu-input" id="set-fragments" min="1" max="16" />
+            </div>
+            <div class="field-row">
+              <label>失败自动重试次数</label>
+              <input type="number" class="neu-input" id="set-retries" min="0" max="50" />
+            </div>
+          </div>
+          <div class="field-row">
+            <label>FFmpeg 路径（留空自动检测）</label>
+            <div class="field-inline">
+              <input type="text" class="neu-input" id="set-ffmpeg" placeholder="自动查找系统 PATH 或内置 FFmpeg" />
+              <button class="neu-btn xs-btn" id="btn-pick-ffmpeg">浏览</button>
+            </div>
+          </div>
+          <div class="field-row">
+            <label>自定义额外 yt-dlp 参数（高级）</label>
+            <input type="text" class="neu-input" id="set-extra-args" placeholder="例如 --no-mtime --write-description" />
+          </div>
+        </div>
+
+        <!-- Tab 4: Logs & Diagnostics -->
+        <div class="stab-pane" id="stab-logs">
+          <div class="log-toolbar">
+            <span class="log-meta" id="log-meta-info">内核运行日志</span>
+            <div class="log-btns">
+              <button class="neu-btn xs-btn" id="btn-copy-cmd">复制等效命令</button>
+              <button class="neu-btn xs-btn" id="btn-clear-logs">清空日志</button>
+            </div>
+          </div>
+          <div class="log-console" id="log-console"></div>
+        </div>
+      </div>
+
+      <div class="modal-footer">
+        <button class="neu-btn sm-btn" id="btn-reset-settings">恢复默认</button>
+        <div class="modal-footer-right">
+          <button class="neu-btn sm-btn" id="btn-cancel-settings">取消</button>
+          <button class="cta-primary-btn sm-cta" id="btn-save-settings">保存设置</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== RAW FORMATS MODAL ==================== -->
+  <div class="modal-backdrop" id="raw-modal" hidden>
+    <div class="modal-sheet wide">
+      <div class="modal-header">
+        <div>
+          <h3>全部原始媒体流</h3>
+          <p class="modal-sub">点选任意流规格（单独视频流会自动搭配最佳音轨合并）</p>
+        </div>
+        <button class="icon-circle-sm" id="btn-close-raw" title="关闭">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M18 6L6 18M6 6l12 12"/></svg>
+        </button>
+      </div>
+      <div class="raw-table-wrap">
+        <table class="raw-table">
+          <thead>
+            <tr>
+              <th>ID</th>
+              <th>类型</th>
+              <th>分辨率</th>
+              <th>格式</th>
+              <th>编码</th>
+              <th>码率</th>
+              <th>预估体积</th>
+              <th>操作</th>
+            </tr>
+          </thead>
+          <tbody id="raw-table-body"></tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== EDGE COOKIES AUTO-SYNC MODAL ==================== -->
+  <div class="modal-backdrop" id="edge-modal" hidden>
+    <div class="modal-sheet">
+      <div class="modal-header">
+        <div>
+          <h3>Edge Cookies 自动同步中心</h3>
+          <p class="modal-sub" id="edge-modal-sub">使用内置 Edge 内核自动同步并持久化保存 Cookies，无需手动导出</p>
+        </div>
+        <button class="icon-circle-sm" id="btn-close-edge" title="关闭">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M18 6L6 18M6 6l12 12"/></svg>
+        </button>
+      </div>
+
+      <div class="modal-body" style="display:flex;flex-direction:column;gap:14px;">
+        <div class="edge-summary-card">
+          <div class="edge-sum-left">
+            <div class="edge-sum-title">
+              <span class="edge-dot" id="edge-modal-dot"></span>
+              <strong id="edge-sum-headline">尚未同步 Edge Cookies</strong>
+            </div>
+            <div class="edge-sum-meta" id="edge-sum-meta">点击下方任意站点打开内置 Edge 页面（登录或等待页面加载完成），关闭窗口即自动同步保存</div>
+          </div>
+          <label style="display:flex;align-items:center;gap:8px;cursor:pointer;flex-shrink:0;">
+            <span style="font-size:12px;font-weight:600;color:var(--ink-2);">自动启用</span>
+            <input type="checkbox" class="neu-switch" id="edge-modal-auto-toggle" />
+          </label>
+        </div>
+
+        <div class="edge-alert-box" id="edge-alert-box" hidden></div>
+
+        <div>
+          <div class="format-col-title" style="margin-bottom:8px;">一键打开内置 Edge 同步平台 Cookies（打开后自动实时同步，关闭窗口即完成）</div>
+          <div class="edge-platform-grid" id="edge-platform-grid"></div>
+        </div>
+
+        <div class="edge-tools-row">
+          <button class="neu-btn sm-btn" id="btn-sync-system-edge">从本机系统 Edge 读取</button>
+          <button class="neu-btn sm-btn" id="btn-import-edge-file">导入 cookies.txt 合并</button>
+          <button class="neu-btn sm-btn" id="btn-refresh-edge-now">立即刷新内置 Edge</button>
+        </div>
+      </div>
+
+      <div class="modal-footer">
+        <button class="neu-btn sm-btn" id="btn-clear-edge-cookies">清空已存 Cookies</button>
+        <button class="cta-primary-btn sm-cta" id="btn-done-edge">完成</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== ERROR DETAIL MODAL ==================== -->
+  <div class="modal-backdrop" id="error-modal" hidden>
+    <div class="modal-sheet narrow">
+      <div class="modal-header">
+        <div>
+          <h3>任务异常详情</h3>
+          <p class="modal-sub" id="err-modal-title"></p>
+        </div>
+        <button class="icon-circle-sm" id="btn-close-error" title="关闭">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M18 6L6 18M6 6l12 12"/></svg>
+        </button>
+      </div>
+      <div class="modal-body">
+        <div class="tip-banner" id="err-modal-hint" hidden></div>
+        <pre class="err-code-box" id="err-modal-body"></pre>
+      </div>
+      <div class="modal-footer">
+        <button class="neu-btn sm-btn" id="btn-err-copy">复制错误日志</button>
+        <button class="cta-primary-btn sm-cta" id="btn-err-ok">我知道了</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- TOAST -->
+  <div class="toast-stack" id="toast-stack"></div>
+
+  <script src="app.js"></script>
+</body>
+</html>
