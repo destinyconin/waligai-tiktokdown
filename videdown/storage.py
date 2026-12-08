@@ -96,7 +96,10 @@ class Settings:
     # --- subtitles & translation ---
     write_subs: bool = False
     write_auto_subs: bool = True
-    embed_subs: bool = False
+    embed_subs: bool = True
+    sub_embed_mode: str = "hard"  # "hard" | "soft" | "none"
+    ai_generate_subs: bool = True
+    whisper_model: str = "base"  # "tiny" | "base" | "small" | "medium"
     sub_langs: str = "zh.*,en.*,ja.*,ko.*"
     translate_subs: bool = False
     translate_target_lang: str = "zh-CN"

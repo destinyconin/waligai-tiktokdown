@@ -149,7 +149,9 @@
     const tCb = $("quick-translate-subs");
     const langSel = $("quick-translate-lang");
     const modeSel = $("quick-translate-mode");
-    if (wCb) wCb.checked = !!(s.write_subs || s.translate_subs);
+    const embSel = $("quick-embed-mode");
+    const subsOn = !!(s.write_subs || s.translate_subs);
+    if (wCb) wCb.checked = subsOn;
     if (tCb) tCb.checked = !!s.translate_subs;
     if (langSel) {
       langSel.value = s.translate_target_lang || "zh-CN";
@@ -158,6 +160,10 @@
     if (modeSel) {
       modeSel.value = s.translate_mode || "bilingual";
       modeSel.disabled = !s.translate_subs;
+    }
+    if (embSel) {
+      embSel.value = s.sub_embed_mode || "hard";
+      embSel.disabled = !subsOn;
     }
   }
 
@@ -423,7 +429,7 @@
           </span>
           <span class="task-ok">
             <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>
-            已完成
+            ${esc(t.status_text || "已完成")}
           </span>
         </div>`;
     } else if (t.state === "error") {
@@ -834,8 +840,10 @@
     $("set-auto-update-ytdlp").checked = s.auto_check_ytdlp_update !== false && s.auto_install_ytdlp_update !== false;
 
     $("set-write-subs").checked = !!s.write_subs;
+    $("set-ai-subs").checked = s.ai_generate_subs !== false;
     $("set-write-auto-subs").checked = s.write_auto_subs !== false;
-    $("set-embed-subs").checked = !!s.embed_subs;
+    $("set-sub-embed-mode").value = s.sub_embed_mode || "hard";
+    $("set-whisper-model").value = s.whisper_model || "base";
     $("set-sub-langs").value = s.sub_langs || "zh.*,en.*,ja.*,ko.*";
     $("set-translate-subs").checked = !!s.translate_subs;
     $("set-translate-lang").value = s.translate_target_lang || "zh-CN";
@@ -884,8 +892,11 @@
       auto_check_ytdlp_update: $("set-auto-update-ytdlp").checked,
       auto_install_ytdlp_update: $("set-auto-update-ytdlp").checked,
       write_subs: $("set-write-subs").checked || $("set-translate-subs").checked,
+      ai_generate_subs: $("set-ai-subs").checked,
       write_auto_subs: $("set-write-auto-subs").checked,
-      embed_subs: $("set-embed-subs").checked,
+      sub_embed_mode: $("set-sub-embed-mode").value,
+      embed_subs: $("set-sub-embed-mode").value !== "none",
+      whisper_model: $("set-whisper-model").value,
       sub_langs: $("set-sub-langs").value.trim(),
       translate_subs: $("set-translate-subs").checked,
       translate_target_lang: $("set-translate-lang").value,
@@ -1139,7 +1150,11 @@
     } else if (name === "sub_translate_done") {
       setIdleFooter();
       if (payload && payload.ok) {
-        toast(`字幕翻译完成（共 ${payload.cue_count} 条），已保存 .srt`);
+        toast(
+          payload.is_video
+            ? `视频字幕已生成并嵌入画面（共 ${payload.cue_count} 条）`
+            : `字幕翻译完成（共 ${payload.cue_count} 条），已保存 .srt`
+        );
         if (api() && payload.output_path) {
           api().reveal_file(payload.output_path, "");
         }
@@ -1356,18 +1371,31 @@
     $("quick-translate-mode").addEventListener("change", (e) => {
       saveQuickSubs({ translate_mode: e.target.value });
     });
-    async function pickAndTranslateLocalSub(lang, mode) {
+    $("quick-embed-mode").addEventListener("change", (e) => {
+      saveQuickSubs({ sub_embed_mode: e.target.value, embed_subs: e.target.value !== "none" });
+    });
+    async function pickAndTranslateLocalSub(lang, mode, embedMode, doTr) {
       if (!api()) return;
-      const r = await api().translate_local_subtitle(lang, mode);
+      const r = await api().translate_local_subtitle(lang, mode, embedMode, doTr);
       if (r && r.ok && r.started) {
-        toast("开始翻译字幕，进度见底部状态栏");
+        toast(r.is_video ? "正在 AI 识别语音并生成字幕，进度见底部状态栏" : "开始翻译字幕，进度见底部状态栏");
       }
     }
     $("btn-quick-local-sub").addEventListener("click", () => {
-      pickAndTranslateLocalSub($("quick-translate-lang").value, $("quick-translate-mode").value);
+      pickAndTranslateLocalSub(
+        $("quick-translate-lang").value,
+        $("quick-translate-mode").value,
+        $("quick-embed-mode").value,
+        $("quick-translate-subs").checked
+      );
     });
     $("btn-settings-local-sub").addEventListener("click", () => {
-      pickAndTranslateLocalSub($("set-translate-lang").value, $("set-translate-mode").value);
+      pickAndTranslateLocalSub(
+        $("set-translate-lang").value,
+        $("set-translate-mode").value,
+        $("set-sub-embed-mode").value,
+        $("set-translate-subs").checked
+      );
     });
 
     // yt-dlp Auto-Updater controls
@@ -1507,13 +1535,19 @@
     state.logs = data.logs || [];
     state.edgeCookies = data.edge_cookies || null;
 
-    // Populate subtitle translation target dropdowns
+    // Populate subtitle translation target & Whisper model dropdowns
     const langOpts = state.translateTargets
       .map((t) => `<option value="${esc(t.code)}">${esc(t.label)}</option>`)
       .join("");
     if (langOpts) {
       $("quick-translate-lang").innerHTML = langOpts;
       $("set-translate-lang").innerHTML = langOpts;
+    }
+    const wmOpts = (data.whisper_models || [])
+      .map((m) => `<option value="${esc(m.id)}">${esc(m.label)}</option>`)
+      .join("");
+    if (wmOpts) {
+      $("set-whisper-model").innerHTML = wmOpts;
     }
 
     resetToDefaultFormats();

@@ -233,22 +233,27 @@
         <div class="cta-dock">
           <div class="sub-quick-bar">
             <div class="sub-quick-left">
-              <label class="sub-chip-toggle">
+              <label class="sub-chip-toggle" title="有平台字幕时直接下载；无字幕时（如抖音）自动用本地 AI 语音识别生成">
                 <input type="checkbox" id="quick-write-subs" />
-                <span>下载字幕</span>
+                <span>生成/下载字幕</span>
               </label>
-              <label class="sub-chip-toggle">
+              <label class="sub-chip-toggle" title="将识别或下载的字幕自动翻译成目标语种">
                 <input type="checkbox" id="quick-translate-subs" />
                 <span>字幕翻译</span>
               </label>
               <select class="mini-select" id="quick-translate-lang" title="翻译目标语言"></select>
               <select class="mini-select" id="quick-translate-mode" title="字幕输出模式">
-                <option value="bilingual">双语字幕</option>
+                <option value="bilingual">双语</option>
                 <option value="translated">仅译文</option>
               </select>
+              <select class="mini-select" id="quick-embed-mode" title="字幕写入视频方式">
+                <option value="hard">硬字幕入画</option>
+                <option value="soft">软字幕轨</option>
+                <option value="none">仅存SRT</option>
+              </select>
             </div>
-            <button type="button" class="text-pill-btn" id="btn-quick-local-sub" title="选择电脑中已有的 .srt / .vtt 字幕文件进行翻译">
-              翻译本地字幕
+            <button type="button" class="text-pill-btn" id="btn-quick-local-sub" title="选择本地视频（AI 识别+翻译+烧录字幕）或 .srt/.vtt 字幕文件">
+              本地视频/字幕
             </button>
           </div>
           <button class="cta-primary-btn" id="btn-download">
@@ -480,34 +485,48 @@
           <div class="toggle-group">
             <label class="toggle-item">
               <div>
-                <div class="toggle-title">下载外挂字幕</div>
-                <div class="toggle-desc">获取官方字幕文件（如 .srt / .vtt）</div>
+                <div class="toggle-title">下载 / 生成字幕</div>
+                <div class="toggle-desc">优先下载平台字幕；若视频无自带字幕（如抖音/小红书）自动走本地 AI 识别</div>
               </div>
               <input type="checkbox" class="neu-switch" id="set-write-subs" />
             </label>
             <label class="toggle-item">
               <div>
-                <div class="toggle-title">包含自动生成字幕</div>
-                <div class="toggle-desc">无官方字幕时抓取平台 AI 自动字幕</div>
+                <div class="toggle-title">无自带字幕时自动 AI 语音识别（Whisper 本地离线）</div>
+                <div class="toggle-desc">支持中文/英文/日文等语音直接转文字字幕，首次使用自动下载轻量模型并缓存</div>
               </div>
-              <input type="checkbox" class="neu-switch" id="set-write-auto-subs" />
+              <input type="checkbox" class="neu-switch" id="set-ai-subs" />
             </label>
             <label class="toggle-item">
               <div>
-                <div class="toggle-title">将字幕嵌入视频文件</div>
-                <div class="toggle-desc">需要 FFmpeg 支持</div>
+                <div class="toggle-title">包含平台自动生成字幕</div>
+                <div class="toggle-desc">无官方字幕时抓取 YouTube / B站平台自动字幕</div>
               </div>
-              <input type="checkbox" class="neu-switch" id="set-embed-subs" />
+              <input type="checkbox" class="neu-switch" id="set-write-auto-subs" />
             </label>
           </div>
-          <div class="field-row" style="margin-top: 10px;">
-            <label>字幕语言匹配（自动下载的源语言）</label>
-            <input type="text" class="neu-input" id="set-sub-langs" placeholder="zh.*,en.*,ja.*,ko.* (填写 all 下载全部)" />
+          <div class="field-grid-2" style="margin-top: 10px;">
+            <div class="field-row">
+              <label>字幕写入视频方式</label>
+              <select class="neu-select" id="set-sub-embed-mode">
+                <option value="hard">硬字幕烧录到画面（推荐，全播放器直接显示）</option>
+                <option value="soft">软字幕封装轨（无损不重编码，需播放器开启）</option>
+                <option value="none">仅保存外挂 .srt 字幕文件</option>
+              </select>
+            </div>
+            <div class="field-row">
+              <label>AI 语音识别模型（Whisper）</label>
+              <select class="neu-select" id="set-whisper-model"></select>
+            </div>
+          </div>
+          <div class="field-row" style="margin-top: 8px;">
+            <label>平台字幕语言匹配（仅对自带字幕的站点生效）</label>
+            <input type="text" class="neu-input" id="set-sub-langs" placeholder="zh.*,en.*,ja.*,ko.*" />
           </div>
           <div class="toggle-item" style="margin-top: 10px;">
             <div>
-              <div class="toggle-title">自动翻译字幕（支持多语种互译）</div>
-              <div class="toggle-desc">下载字幕后自动翻译成目标语言（生成 .srt；若勾选上方嵌入字幕则一并写入视频）</div>
+              <div class="toggle-title">自动翻译字幕（支持中/英/日/韩等多语种互译）</div>
+              <div class="toggle-desc">将下载或 AI 识别生成的字幕自动翻译成目标语言并按上方方式写入视频</div>
             </div>
             <input type="checkbox" class="neu-switch" id="set-translate-subs" />
           </div>
@@ -525,8 +544,8 @@
             </div>
           </div>
           <div style="display:flex;align-items:center;justify-content:space-between;margin-top:8px;">
-            <span style="font-size:12px;color:var(--ink-3);">也可以直接翻译本地已有的 .srt / .vtt 字幕文件</span>
-            <button type="button" class="neu-btn xs-btn" id="btn-settings-local-sub">选择本地字幕翻译…</button>
+            <span style="font-size:12px;color:var(--ink-3);">给电脑中已有的视频（AI 识别+翻译+硬字幕）或 .srt/.vtt 字幕文件处理</span>
+            <button type="button" class="neu-btn xs-btn" id="btn-settings-local-sub">选择本地视频/字幕…</button>
           </div>
           <div class="toggle-group" style="margin-top: 12px;">
             <label class="toggle-item">

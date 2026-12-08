@@ -1,17 +1,22 @@
-"""Subtitle parsing (SRT/VTT), deduplication, multi-language translation, and FFmpeg muxing."""
+"""Subtitle generation (local faster-whisper ASR), SRT/VTT parsing, translation, and FFmpeg hard/soft embedding."""
 from __future__ import annotations
 
 import html
 import json
 import os
 import re
+import shutil
 import subprocess
+import tempfile
+import threading
 import time
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
+
+from .storage import app_data_dir
 
 TRANSLATE_TARGETS: list[dict[str, str]] = [
     {"code": "zh-CN", "label": "简体中文", "edge": "zh-Hans", "iso3": "chi"},
@@ -26,11 +31,21 @@ TRANSLATE_TARGETS: list[dict[str, str]] = [
 ]
 TARGET_BY_CODE = {x["code"]: x for x in TRANSLATE_TARGETS}
 
+WHISPER_MODELS: list[dict[str, str]] = [
+    {"id": "tiny", "label": "Tiny（极速 · ~75MB）"},
+    {"id": "base", "label": "Base（推荐 · 均衡速度与准确度 · ~145MB）"},
+    {"id": "small", "label": "Small（高精度 · 中文更准 · ~480MB）"},
+    {"id": "medium", "label": "Medium（专业级 · ~1.5GB）"},
+]
+
 TIME_RE = re.compile(
     r"(?:(\d{1,2}):)?(\d{2}):(\d{2})[.,](\d{3})\s*-->\s*(?:(\d{1,2}):)?(\d{2}):(\d{2})[.,](\d{3})"
 )
 TAG_RE = re.compile(r"<[^>]+>")
 UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+
+_MODEL_LOCK = threading.Lock()
+_MODEL_CACHE: dict[str, Any] = {}
 
 
 @dataclass
@@ -38,6 +53,12 @@ class Cue:
     start_ms: int
     end_ms: int
     text: str
+
+
+def whisper_models_dir() -> Path:
+    p = app_data_dir() / "whisper_models"
+    p.mkdir(parents=True, exist_ok=True)
+    return p
 
 
 def _to_ms(h: str | None, m: str, s: str, ms: str) -> int:
@@ -52,11 +73,19 @@ def _fmt_srt_time(ms: int) -> str:
     return f"{h:02d}:{m:02d}:{s:02d},{milli:03d}"
 
 
+def _fmt_ass_time(ms: int) -> str:
+    ms = max(0, int(ms))
+    h, rem = divmod(ms, 3600_000)
+    m, rem = divmod(rem, 60_000)
+    s, milli = divmod(rem, 1000)
+    cs = milli // 10
+    return f"{h}:{m:02d}:{s:02d}.{cs:02d}"
+
+
 def _clean_cue_text(raw: str) -> str:
     txt = TAG_RE.sub("", raw)
     txt = html.unescape(txt)
     lines = [ln.strip() for ln in txt.splitlines() if ln.strip()]
-    # Deduplicate consecutive identical lines inside a single cue
     dedup: list[str] = []
     for ln in lines:
         if not dedup or dedup[-1] != ln:
@@ -88,13 +117,11 @@ def parse_subtitle_file(path: Path) -> list[Cue]:
         body = _clean_cue_text("\n".join(lines[ts_idx + 1 :]))
         if not body:
             continue
-        # Skip ultra-short 10ms YouTube VTT duplicate flash cues and merge identical consecutive cues
         if cues:
             prev = cues[-1]
             if prev.text == body and start_ms <= prev.end_ms + 250:
                 prev.end_ms = max(prev.end_ms, end_ms)
                 continue
-            # YouTube rolling VTT often repeats the previous cue's last line as the first line of the next cue
             prev_lines = prev.text.split("\n")
             cur_lines = body.split("\n")
             if len(cur_lines) >= 2 and cur_lines[0] == prev_lines[-1] and start_ms <= prev.end_ms + 200:
@@ -113,6 +140,200 @@ def write_srt(cues: list[Cue], out_path: Path) -> None:
     for i, c in enumerate(cues, 1):
         parts.append(f"{i}\n{_fmt_srt_time(c.start_ms)} --> {_fmt_srt_time(c.end_ms)}\n{c.text}\n")
     out_path.write_text("\n".join(parts), encoding="utf-8")
+
+
+# ------------------------------------------------------------------ Local AI Whisper ASR
+def _load_whisper_model(model_size: str, proxy: str = ""):
+    size = model_size if model_size in ("tiny", "base", "small", "medium") else "base"
+    with _MODEL_LOCK:
+        if size in _MODEL_CACHE:
+            return _MODEL_CACHE[size]
+
+        from faster_whisper import WhisperModel
+
+        os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
+        old_env = {k: os.environ.get(k) for k in ("HTTP_PROXY", "HTTPS_PROXY", "HF_ENDPOINT")}
+        if proxy and proxy.strip():
+            os.environ["HTTP_PROXY"] = proxy.strip()
+            os.environ["HTTPS_PROXY"] = proxy.strip()
+
+        models_root = str(whisper_models_dir())
+        threads = max(2, min(8, os.cpu_count() or 4))
+        last_err: Exception | None = None
+
+        # Try default HuggingFace first; if unreachable, automatically retry with hf-mirror.com
+        endpoints = [old_env.get("HF_ENDPOINT") or "", "https://hf-mirror.com"]
+        try:
+            for ep in endpoints:
+                if ep:
+                    os.environ["HF_ENDPOINT"] = ep
+                elif "HF_ENDPOINT" in os.environ and not old_env.get("HF_ENDPOINT"):
+                    del os.environ["HF_ENDPOINT"]
+                try:
+                    model = WhisperModel(
+                        size,
+                        device="cpu",
+                        compute_type="int8",
+                        cpu_threads=threads,
+                        download_root=models_root,
+                    )
+                    _MODEL_CACHE[size] = model
+                    return model
+                except Exception as e:
+                    last_err = e
+            raise RuntimeError(f"无法加载 Whisper ({size}) 语音模型：{last_err}")
+        finally:
+            for k, v in old_env.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+
+
+def _load_wav_as_float32(wav_path: Path):
+    """Read a 16kHz mono 16-bit PCM WAV directly into float32 numpy array (bypasses PyAV completely)."""
+    import wave
+    import numpy as np
+
+    with wave.open(str(wav_path), "rb") as wf:
+        raw = wf.readframes(wf.getnframes())
+    return np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
+
+
+def _extract_wav_16k(video_path: Path, ffmpeg_bin: str, out_wav: Path) -> bool:
+    cmd = [
+        ffmpeg_bin, "-y", "-hide_banner", "-loglevel", "error",
+        "-i", str(video_path),
+        "-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le",
+        str(out_wav),
+    ]
+    cf = subprocess.CREATE_NO_WINDOW if hasattr(subprocess, "CREATE_NO_WINDOW") else 0
+    r = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=cf, timeout=180)
+    return r.returncode == 0 and out_wav.is_file() and out_wav.stat().st_size > 1000
+
+
+def _split_long_cue(start_ms: int, end_ms: int, text: str) -> list[Cue]:
+    """Break long Whisper segments cleanly at punctuation so subtitles look crisp on screen."""
+    text = text.strip()
+    if len(text) <= 26:
+        return [Cue(start_ms, end_ms, text)]
+    pieces = [p.strip() for p in re.split(r"(?<=[。！？!?；;，,])\s*", text) if p.strip()]
+    if len(pieces) <= 1:
+        return [Cue(start_ms, end_ms, text)]
+    # Group short punctuation pieces into natural ~14-24 char lines
+    grouped: list[str] = []
+    buf = ""
+    for p in pieces:
+        if buf and len(buf) + len(p) > 22:
+            grouped.append(buf)
+            buf = p
+        else:
+            buf = (buf + " " + p).strip() if (buf and buf[-1].isascii() and p[0].isascii()) else (buf + p)
+    if buf:
+        grouped.append(buf)
+    if len(grouped) <= 1:
+        return [Cue(start_ms, end_ms, text)]
+    total_chars = max(1, sum(len(g) for g in grouped))
+    dur = max(500, end_ms - start_ms)
+    out: list[Cue] = []
+    cur = start_ms
+    for i, g in enumerate(grouped):
+        seg_dur = int(dur * (len(g) / total_chars)) if i < len(grouped) - 1 else (end_ms - cur)
+        nxt = min(end_ms, max(cur + 350, cur + seg_dur))
+        out.append(Cue(cur, nxt, g.rstrip("，,")))
+        cur = nxt
+    return out
+
+
+def transcribe_video_to_srt(
+    video_filepath: str | Path,
+    ffmpeg_bin: str = "",
+    model_size: str = "base",
+    proxy: str = "",
+    context_hint: str = "",
+    out_srt: str | Path | None = None,
+    on_progress: Callable[[int, str], None] | None = None,
+) -> dict[str, Any]:
+    """Generate a timestamped .srt subtitle file from any video/audio via local faster-whisper."""
+    vp = Path(video_filepath)
+    if not vp.is_file():
+        return {"ok": False, "error": f"视频文件不存在：{vp}"}
+
+    if on_progress:
+        on_progress(4, f"正在加载本地 AI 语音模型 ({model_size})（首次使用会自动下载模型）...")
+
+    try:
+        model = _load_whisper_model(model_size, proxy=proxy)
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
+
+    tmp_dir = Path(tempfile.mkdtemp(prefix="ttd_asr_"))
+    try:
+        audio_input: Any = str(vp)
+        if ffmpeg_bin:
+            if on_progress:
+                on_progress(12, "正在提取音频轨进行语音识别...")
+            wav = tmp_dir / "audio.wav"
+            if _extract_wav_16k(vp, ffmpeg_bin, wav):
+                audio_input = _load_wav_as_float32(wav)
+
+        if on_progress:
+            on_progress(18, "正在 AI 识别视频语音...")
+
+        # Use sanitized video title as optional Whisper vocabulary hint (greatly improves proper nouns & Simplified Chinese)
+        prompt: str | None = None
+        hint = re.sub(r"\[[^\]]+\]|#", " ", (context_hint or "")).strip()
+        hint = re.sub(r"\s+", " ", hint)[:120]
+        if hint and not hint.lower().startswith("http"):
+            has_cjk = any("\u4e00" <= ch <= "\u9fff" for ch in hint)
+            prompt = f"以下是简体中文语音：{hint}。" if has_cjk else hint
+
+        segments, info = model.transcribe(
+            audio_input,
+            beam_size=5,
+            vad_filter=True,
+            vad_parameters={"threshold": 0.28, "min_silence_duration_ms": 350},
+            condition_on_previous_text=True,
+            initial_prompt=prompt,
+        )
+        total_dur = float(getattr(info, "duration", 0.0) or 0.0)
+        detected_lang = str(getattr(info, "language", "") or "auto")
+
+        cues: list[Cue] = []
+        for seg in segments:
+            txt = (seg.text or "").replace("\ufffd", "").strip()
+            if not txt:
+                continue
+            s_ms = int(round(seg.start * 1000))
+            e_ms = max(s_ms + 300, int(round(seg.end * 1000)))
+            cues.extend(_split_long_cue(s_ms, e_ms, txt))
+            if on_progress and total_dur > 0:
+                pct = min(98, 18 + int((seg.end / total_dur) * 80))
+                on_progress(pct, f"AI 语音识别中 {pct}% ({detected_lang})...")
+
+        if not cues:
+            return {"ok": False, "error": "未在视频音轨中检测到清晰人声（可能为纯音乐或静音视频）"}
+
+        # If Whisper detected Chinese and produced Traditional characters, convert to Simplified via Edge/Google?
+        # Keep natural output as-is; if user translates to zh-CN/en/etc., translation handles target script cleanly.
+        if out_srt is None:
+            out_file = vp.with_name(f"{vp.stem}.{detected_lang}.srt")
+        else:
+            out_file = Path(out_srt)
+
+        write_srt(cues, out_file)
+        if on_progress:
+            on_progress(100, f"语音识别完成（识别到 {len(cues)} 条 {detected_lang} 字幕）")
+        return {
+            "ok": True,
+            "output_path": str(out_file),
+            "language": detected_lang,
+            "cue_count": len(cues),
+        }
+    except Exception as e:
+        return {"ok": False, "error": f"AI 语音识别失败：{e}"}
+    finally:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
 
 
 # ------------------------------------------------------------------ Translation Engines
@@ -183,14 +404,12 @@ class _GoogleTranslator:
         return "".join(seg[0] for seg in (data[0] or []) if seg and seg[0])
 
     def translate_batch(self, texts: list[str], target_code: str) -> list[str]:
-        # Collapse internal newlines to keep 1-line-per-cue alignment
         flat = [t.replace("\n", " ") for t in texts]
         joined = "\n".join(flat)
         out = self._call(joined, target_code)
         lines = [ln.strip() for ln in out.splitlines()]
         if len(lines) == len(texts):
             return lines
-        # Exact fallback: translate individually if line count drifted
         return [self._call(t, target_code).strip() for t in flat]
 
 
@@ -227,7 +446,6 @@ def translate_subtitle_file(
     translated_texts: list[str] = []
     total = len(cues)
 
-    # Batch up to 25 cues or ~2500 chars per request
     idx = 0
     while idx < total:
         batch: list[str] = []
@@ -247,7 +465,6 @@ def translate_subtitle_file(
             try:
                 res_batch = google_tr.translate_batch(batch, target_lang)
             except Exception as e:
-                # Try Edge once more before giving up
                 try:
                     res_batch = edge_tr.translate_batch(batch, target_lang)
                     use_google = False
@@ -270,9 +487,7 @@ def translate_subtitle_file(
 
     if out_path is None:
         suffix_tag = f"bilingual.{target_lang}" if mode == "bilingual" else target_lang
-        # Strip double language suffix like video.en.srt -> video.bilingual.zh-CN.srt
-        stem = src.stem
-        out_file = src.with_name(f"{stem}.{suffix_tag}.srt")
+        out_file = src.with_name(f"{src.stem}.{suffix_tag}.srt")
     else:
         out_file = Path(out_path)
 
@@ -301,9 +516,129 @@ def find_downloaded_subtitles(video_filepath: str) -> list[Path]:
             continue
         if p.name.startswith(stem + ".") and ".bilingual." not in p.name:
             found.append(p)
-    # Prefer .srt over .vtt
     found.sort(key=lambda x: (0 if x.suffix.lower() == ".srt" else 1, len(x.name)))
     return found
+
+
+# ------------------------------------------------------------------ FFmpeg Hard-Sub & Soft-Sub Embedding
+def _probe_video_dimensions(video_path: Path, ffmpeg_bin: str) -> tuple[int, int]:
+    ffprobe = str(Path(ffmpeg_bin).with_name("ffprobe.exe" if os.name == "nt" else "ffprobe"))
+    if not os.path.isfile(ffprobe):
+        ffprobe = shutil.which("ffprobe") or ""
+    cf = subprocess.CREATE_NO_WINDOW if hasattr(subprocess, "CREATE_NO_WINDOW") else 0
+    if ffprobe:
+        try:
+            r = subprocess.run(
+                [ffprobe, "-v", "error", "-select_streams", "v:0",
+                 "-show_entries", "stream=width,height", "-of", "csv=s=x:p=0", str(video_path)],
+                capture_output=True, text=True, creationflags=cf, timeout=15,
+            )
+            txt = r.stdout.strip().splitlines()[0] if r.stdout.strip() else ""
+            if "x" in txt:
+                w, h = txt.split("x", 1)
+                return int(w), int(h)
+        except Exception:
+            pass
+    return 1920, 1080
+
+
+def _ass_escape(text: str) -> str:
+    return text.replace("\\", r"\\").replace("{", r"\{").replace("}", r"\}")
+
+
+def _write_styled_ass(cues: list[Cue], out_ass: Path, width: int, height: int) -> None:
+    """Create a sharp, aspect-ratio-aware ASS subtitle file for crisp FFmpeg burn-in."""
+    is_vertical = height > width
+    base_dim = min(width, height)
+    # Clean readable sizing for both 9:16 Douyin/TikTok and 16:9 YouTube
+    font_primary = max(24, int(round(base_dim * (0.048 if is_vertical else 0.044))))
+    font_secondary = max(18, int(round(font_primary * 0.78)))
+    outline = max(2.0, round(font_primary * 0.075, 1))
+    margin_lr = max(28, int(round(width * 0.055)))
+    margin_v = max(36, int(round(height * (0.11 if is_vertical else 0.055))))
+
+    header = f"""[Script Info]
+ScriptType: v4.00+
+PlayResX: {width}
+PlayResY: {height}
+WrapStyle: 0
+ScaledBorderAndShadow: yes
+
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+Style: Default,Microsoft YaHei UI,{font_primary},&H00FFFFFF,&H00FFFFFF,&H0012141A,&H80000000,-1,0,0,0,100,100,0,0,1,{outline},1.2,2,{margin_lr},{margin_lr},{margin_v},1
+
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+"""
+    lines = [header]
+    for c in cues:
+        raw_lines = [ln.strip() for ln in c.text.split("\n") if ln.strip()]
+        if not raw_lines:
+            continue
+        if len(raw_lines) >= 2:
+            # Translated line (bold crisp white) on top + original line (slightly smaller warm-silver) below
+            top = _ass_escape(raw_lines[0])
+            bottom = _ass_escape(" ".join(raw_lines[1:]))
+            body = f"{top}\\N{{\\fs{font_secondary}\\b0\\c&H00D8E8F8&}}{bottom}"
+        else:
+            body = _ass_escape(raw_lines[0])
+        lines.append(f"Dialogue: 0,{_fmt_ass_time(c.start_ms)},{_fmt_ass_time(c.end_ms)},Default,,0,0,0,,{body}\n")
+    out_ass.write_text("".join(lines), encoding="utf-8")
+
+
+def burn_srt_into_video(
+    video_filepath: str,
+    srt_filepath: str,
+    ffmpeg_bin: str,
+) -> tuple[bool, str]:
+    """Burn styled hard subtitles directly onto the video frames using FFmpeg libass."""
+    vp = Path(video_filepath)
+    sp = Path(srt_filepath)
+    if not (vp.is_file() and sp.is_file() and ffmpeg_bin):
+        return False, "缺少视频、字幕或 FFmpeg"
+
+    cues = parse_subtitle_file(sp)
+    if not cues:
+        return False, "字幕内容为空"
+
+    w, h = _probe_video_dimensions(vp, ffmpeg_bin)
+    tmp_dir = Path(tempfile.mkdtemp(prefix="ttd_burn_"))
+    try:
+        # Use short ASCII filenames inside tmp_dir to completely avoid Windows path-escaping issues in FFmpeg!
+        ass_file = tmp_dir / "sub.ass"
+        _write_styled_ass(cues, ass_file, w, h)
+        ext = vp.suffix.lower() if vp.suffix.lower() in (".mp4", ".mkv", ".mov") else ".mp4"
+        tmp_out = tmp_dir / f"out{ext}"
+
+        cmd = [
+            ffmpeg_bin, "-y", "-hide_banner", "-loglevel", "error",
+            "-i", str(vp),
+            "-vf", "ass=sub.ass",
+            "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p",
+            "-c:a", "copy",
+        ]
+        if ext in (".mp4", ".mov"):
+            cmd += ["-movflags", "+faststart"]
+        cmd.append(str(tmp_out))
+
+        cf = subprocess.CREATE_NO_WINDOW if hasattr(subprocess, "CREATE_NO_WINDOW") else 0
+        r = subprocess.run(
+            cmd,
+            cwd=str(tmp_dir),
+            capture_output=True,
+            text=True,
+            creationflags=cf,
+            timeout=600,
+        )
+        if r.returncode == 0 and tmp_out.is_file() and tmp_out.stat().st_size > 10_000:
+            shutil.move(str(tmp_out), str(vp))
+            return True, ""
+        return False, (r.stderr or f"FFmpeg 退出码 {r.returncode}").strip()[:300]
+    except Exception as e:
+        return False, str(e)
+    finally:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
 
 
 def embed_srt_into_video(
@@ -312,7 +647,7 @@ def embed_srt_into_video(
     ffmpeg_bin: str,
     target_lang: str = "zh-CN",
 ) -> bool:
-    """Losslessly remux a translated SRT subtitle track into MP4/MKV using FFmpeg."""
+    """Losslessly remux a soft SRT subtitle track into MP4/MKV using FFmpeg."""
     vp = Path(video_filepath)
     sp = Path(srt_filepath)
     if not (vp.is_file() and sp.is_file() and ffmpeg_bin):

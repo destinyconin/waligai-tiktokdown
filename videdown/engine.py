@@ -29,8 +29,10 @@ from .options import (
 from .storage import JsonListStore, Settings, thumbs_dir
 from .subtitles import (
     TARGET_BY_CODE,
+    burn_srt_into_video,
     embed_srt_into_video,
     find_downloaded_subtitles,
+    transcribe_video_to_srt,
     translate_subtitle_file,
 )
 
@@ -236,10 +238,14 @@ class DownloadTask:
     eta_text: str = ""
     filepath: str = ""
     subtitle_path: str = ""
+    sub_result_tag: str = ""
+    write_subs: bool = False
     translate_subs: bool = False
     translate_target_lang: str = "zh-CN"
     translate_mode: str = "bilingual"
-    embed_subs: bool = False
+    sub_embed_mode: str = "hard"
+    ai_generate_subs: bool = True
+    whisper_model: str = "base"
     error: str = ""
     hint: str = ""
     created_at: int = field(default_factory=lambda: int(time.time()))
@@ -495,10 +501,13 @@ class DownloadEngine:
                     thumb_data=str(item.get("thumb_data") or ""),
                     thumb_path=str(item.get("thumb_path") or ""),
                     size_text=str(item.get("size_text") or ""),
+                    write_subs=bool(self.settings.write_subs or self.settings.translate_subs),
                     translate_subs=bool(self.settings.translate_subs),
                     translate_target_lang=str(self.settings.translate_target_lang or "zh-CN"),
                     translate_mode=str(self.settings.translate_mode or "bilingual"),
-                    embed_subs=bool(self.settings.embed_subs),
+                    sub_embed_mode=str(self.settings.sub_embed_mode or ("hard" if self.settings.embed_subs else "none")),
+                    ai_generate_subs=bool(self.settings.ai_generate_subs),
+                    whisper_model=str(self.settings.whisper_model or "base"),
                 )
                 self._tasks.insert(0, task)
                 created.append(task.to_public())
@@ -643,13 +652,13 @@ class DownloadEngine:
                 if filepath and os.path.exists(filepath):
                     task.filepath = filepath
 
-                # Post-download subtitle translation (if enabled and video has downloaded subtitles)
-                if task.translate_subs and task.filepath and not task.cancel_event.is_set():
-                    self._post_translate_subtitles(task, push)
+                # Post-download subtitle pipeline: platform SRT -> AI Whisper ASR fallback -> translate -> burn/embed
+                if (task.write_subs or task.translate_subs) and task.filepath and not task.cancel_event.is_set():
+                    self._post_process_subtitles(task, push)
 
                 task.state = "finished"
                 task.percent = 100.0
-                task.status_text = "已完成（含译文字幕）" if task.subtitle_path else "已完成"
+                task.status_text = task.sub_result_tag or "已完成"
                 task.speed_text = task.eta_text = ""
                 if task.filepath and os.path.exists(task.filepath):
                     try:
@@ -690,64 +699,124 @@ class DownloadEngine:
         self._emit_task(task)
         self._schedule()
 
-    def _post_translate_subtitles(self, task: DownloadTask, push: Callable[[bool], None]) -> None:
-        subs = find_downloaded_subtitles(task.filepath)
-        if not subs:
-            self.log("info", "该视频未附带可下载的字幕文件，跳过字幕翻译", f"[#{task.id}] ")
-            return
-
-        # Prefer non-target language subtitle as source when possible
-        target = task.translate_target_lang
-        target_prefix = target.split("-")[0].lower()
-        src_sub = subs[0]
-        for cand in subs:
-            parts = cand.stem.lower().split(".")
-            lang_part = parts[-1] if len(parts) > 1 else ""
-            if lang_part and not lang_part.startswith(target_prefix):
-                src_sub = cand
-                break
-
-        target_label = TARGET_BY_CODE.get(target, {}).get("label", target)
-        task.state = "postprocessing"
-        task.status_text = f"正在翻译字幕 → {target_label}..."
-        push(True)
-        self.log("app", f"开始翻译字幕：{src_sub.name} → {target_label} ({task.translate_mode})", f"[#{task.id}] ")
-
-        def on_tr_prog(pct: int, msg: str) -> None:
-            task.status_text = f"翻译字幕 {pct}% ({target_label})"
-            push(False)
-
+    def _post_process_subtitles(self, task: DownloadTask, push: Callable[[bool], None]) -> None:
+        ff = find_ffmpeg(self.settings)
         vp = Path(task.filepath)
-        suffix = f"bilingual.{target}" if task.translate_mode == "bilingual" else target
-        out_srt = vp.with_name(f"{vp.stem}.{suffix}.srt")
-        res = translate_subtitle_file(
-            src_sub,
-            target_lang=target,
-            mode=task.translate_mode,
-            proxy=self.settings.proxy,
-            out_path=out_srt,
-            on_progress=on_tr_prog,
-        )
-        if not res.get("ok"):
-            self.log("warning", f"字幕翻译未完成：{res.get('error')}", f"[#{task.id}] ")
+        subs = find_downloaded_subtitles(task.filepath)
+        src_sub: Path | None = None
+
+        if subs:
+            target = task.translate_target_lang
+            target_prefix = target.split("-")[0].lower()
+            src_sub = subs[0]
+            if task.translate_subs:
+                for cand in subs:
+                    parts = cand.stem.lower().split(".")
+                    lang_part = parts[-1] if len(parts) > 1 else ""
+                    if lang_part and not lang_part.startswith(target_prefix):
+                        src_sub = cand
+                        break
+            self.log("info", f"已获取平台自带字幕：{src_sub.name}", f"[#{task.id}] ")
+        elif task.ai_generate_subs:
+            task.state = "postprocessing"
+            task.status_text = f"AI 语音识别字幕 ({task.whisper_model})..."
+            push(True)
+            self.log(
+                "app",
+                f"视频未提供平台字幕，启动本地 AI 语音识别生成字幕（模型：{task.whisper_model}）...",
+                f"[#{task.id}] ",
+            )
+
+            def on_asr_prog(pct: int, msg: str) -> None:
+                task.status_text = msg
+                push(False)
+
+            asr = transcribe_video_to_srt(
+                task.filepath,
+                ffmpeg_bin=ff,
+                model_size=task.whisper_model,
+                proxy=self.settings.proxy,
+                context_hint=task.title,
+                on_progress=on_asr_prog,
+            )
+            if asr.get("ok"):
+                src_sub = Path(asr["output_path"])
+                self.log(
+                    "app",
+                    f"AI 语音识别完成（语言：{asr['language']}，共 {asr['cue_count']} 条）：{src_sub.name}",
+                    f"[#{task.id}] ",
+                )
+            else:
+                self.log("warning", f"AI 字幕生成未完成：{asr.get('error')}", f"[#{task.id}] ")
+                task.sub_result_tag = "已完成（未识别到人声字幕）"
+                return
+        else:
+            self.log("info", "该视频无平台自带字幕，且未开启 AI 语音识别，跳过字幕处理", f"[#{task.id}] ")
+            task.sub_result_tag = "已完成（无自带字幕）"
             return
 
-        task.subtitle_path = res["output_path"]
-        self.log(
-            "app",
-            f"字幕翻译完成（{res['cue_count']} 条 · {res['engine']}）：{Path(task.subtitle_path).name}",
-            f"[#{task.id}] ",
-        )
+        if src_sub is None or task.cancel_event.is_set():
+            return
 
-        if task.embed_subs:
-            ff = find_ffmpeg(self.settings)
-            if ff:
-                task.status_text = "正在将译文字幕嵌入视频..."
-                push(True)
-                if embed_srt_into_video(task.filepath, task.subtitle_path, ff, target_lang=target):
-                    self.log("app", "已将翻译后的字幕嵌入视频文件", f"[#{task.id}] ")
-                else:
-                    self.log("warning", "译文字幕已保存为外挂 .srt 文件（嵌入视频封装未成功）", f"[#{task.id}] ")
+        final_srt = src_sub
+        if task.translate_subs:
+            target = task.translate_target_lang
+            target_label = TARGET_BY_CODE.get(target, {}).get("label", target)
+            task.state = "postprocessing"
+            task.status_text = f"正在翻译字幕 → {target_label}..."
+            push(True)
+            self.log("app", f"开始翻译字幕：{src_sub.name} → {target_label} ({task.translate_mode})", f"[#{task.id}] ")
+
+            def on_tr_prog(pct: int, msg: str) -> None:
+                task.status_text = f"翻译字幕 {pct}% ({target_label})"
+                push(False)
+
+            suffix = f"bilingual.{target}" if task.translate_mode == "bilingual" else target
+            out_srt = vp.with_name(f"{vp.stem}.{suffix}.srt")
+            res = translate_subtitle_file(
+                src_sub,
+                target_lang=target,
+                mode=task.translate_mode,
+                proxy=self.settings.proxy,
+                out_path=out_srt,
+                on_progress=on_tr_prog,
+            )
+            if res.get("ok"):
+                final_srt = Path(res["output_path"])
+                self.log(
+                    "app",
+                    f"字幕翻译完成（{res['cue_count']} 条 · {res['engine']}）：{final_srt.name}",
+                    f"[#{task.id}] ",
+                )
+            else:
+                self.log("warning", f"字幕翻译失败，将继续使用识别出的原字幕：{res.get('error')}", f"[#{task.id}] ")
+
+        task.subtitle_path = str(final_srt)
+        is_video = vp.suffix.lower() in (".mp4", ".mkv", ".mov", ".m4v", ".webm")
+
+        if is_video and ff and task.sub_embed_mode == "hard":
+            task.state = "postprocessing"
+            task.status_text = "正在将字幕烧录到视频画面..."
+            push(True)
+            ok, err = burn_srt_into_video(task.filepath, str(final_srt), ff)
+            if ok:
+                self.log("app", "已将字幕清晰烧录到视频画面（硬字幕）", f"[#{task.id}] ")
+                task.sub_result_tag = "已完成 · 已烧录硬字幕"
+            else:
+                self.log("warning", f"硬字幕烧录失败（已保留外挂 .srt）：{err}", f"[#{task.id}] ")
+                task.sub_result_tag = "已完成 · 已生成 .srt 字幕"
+        elif is_video and ff and task.sub_embed_mode == "soft":
+            task.state = "postprocessing"
+            task.status_text = "正在将字幕写入视频轨道..."
+            push(True)
+            if embed_srt_into_video(task.filepath, str(final_srt), ff, target_lang=task.translate_target_lang):
+                self.log("app", "已将字幕封装写入视频软字幕轨", f"[#{task.id}] ")
+                task.sub_result_tag = "已完成 · 已嵌入字幕轨"
+            else:
+                self.log("warning", "软字幕写入失败（已保留外挂 .srt）", f"[#{task.id}] ")
+                task.sub_result_tag = "已完成 · 已生成 .srt 字幕"
+        else:
+            task.sub_result_tag = "已完成 · 已生成 .srt 字幕"
 
     def _record_history(self, task: DownloadTask) -> None:
         rec = {

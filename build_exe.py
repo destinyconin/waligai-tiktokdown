@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parent
 DIST = ROOT / "dist"
 BUILD = ROOT / "build"
 APP_DIST = DIST / "TikTokDown"
-APP_VERSION = "1.0.0"
+APP_VERSION = "1.0.1"
 SETUP_NAME = f"TikTokDown-Setup-v{APP_VERSION}"
 
 
@@ -42,17 +42,40 @@ def build_app() -> None:
         "--collect-all", "clr_loader",
         "--collect-all", "pythonnet",
         "--collect-all", "yt_dlp_ejs",
+        "--collect-all", "faster_whisper",
+        "--collect-all", "ctranslate2",
+        "--collect-all", "onnxruntime",
+        "--collect-all", "tokenizers",
         "--collect-submodules", "yt_dlp",
         "--hidden-import", "yt_dlp",
         "--hidden-import", "yt_dlp_ejs",
+        "--hidden-import", "faster_whisper",
+        "--exclude-module", "av",
         "--exclude-module", "PySide6",
         "--exclude-module", "shiboken6",
         "--exclude-module", "PyQt5",
         "--exclude-module", "PyQt6",
         "--exclude-module", "tkinter",
         "--exclude-module", "matplotlib",
-        "--exclude-module", "numpy",
         "--exclude-module", "PIL",
+        "--exclude-module", "torch",
+        "--exclude-module", "torchaudio",
+        "--exclude-module", "torchvision",
+        "--exclude-module", "tensorflow",
+        "--exclude-module", "keras",
+        "--exclude-module", "scipy",
+        "--exclude-module", "pandas",
+        "--exclude-module", "pyarrow",
+        "--exclude-module", "sklearn",
+        "--exclude-module", "transformers",
+        "--exclude-module", "llvmlite",
+        "--exclude-module", "numba",
+        "--exclude-module", "imageio",
+        "--exclude-module", "imageio_ffmpeg",
+        "--exclude-module", "cv2",
+        "--exclude-module", "sympy",
+        "--exclude-module", "IPython",
+        "--exclude-module", "pytest",
         str(ROOT / "main.py"),
     ]
     run(cmd)

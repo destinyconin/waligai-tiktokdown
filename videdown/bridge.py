@@ -33,7 +33,14 @@ from .options import (
     js_runtime_args,
 )
 from .storage import JsonListStore, Settings, app_data_dir, default_download_dir, disk_space_info
-from .subtitles import TRANSLATE_TARGETS, translate_subtitle_file
+from .subtitles import (
+    TRANSLATE_TARGETS,
+    WHISPER_MODELS,
+    burn_srt_into_video,
+    embed_srt_into_video,
+    transcribe_video_to_srt,
+    translate_subtitle_file,
+)
 from .updater import check_ytdlp_update as _check_ytdlp_update
 from .updater import install_ytdlp_update as _install_ytdlp_update
 
@@ -184,6 +191,7 @@ class AppBridge:
             "logs": self.engine.get_logs(),
             "edge_cookies": edge_summary,
             "translate_targets": TRANSLATE_TARGETS,
+            "whisper_models": WHISPER_MODELS,
         }
 
     def trigger_startup_update_check(self) -> dict[str, Any]:
@@ -258,24 +266,108 @@ class AppBridge:
             threading.Timer(0.25, self._window.destroy).start()
         return {"ok": True}
 
-    def translate_local_subtitle(self, target_lang: str = "zh-CN", mode: str = "bilingual") -> dict[str, Any]:
+    def translate_local_subtitle(
+        self,
+        target_lang: str = "zh-CN",
+        mode: str = "bilingual",
+        embed_mode: str = "hard",
+        do_translate: bool = True,
+    ) -> dict[str, Any]:
         if not self._window:
             return {"ok": False}
         res = self._window.create_file_dialog(
             webview.FileDialog.OPEN,
-            file_types=("字幕文件 (*.srt;*.vtt)", "所有文件 (*.*)"),
+            file_types=("视频或字幕文件 (*.mp4;*.mkv;*.mov;*.webm;*.srt;*.vtt)", "所有文件 (*.*)"),
         )
         if not res:
             return {"ok": False, "cancelled": True}
         src_path = os.path.normpath(res[0])
+        ext = os.path.splitext(src_path)[1].lower()
+        is_video = ext in (".mp4", ".mkv", ".mov", ".m4v", ".webm")
 
         def worker() -> None:
-            self.engine.log("app", f"开始翻译本地字幕：{src_path} → {target_lang}", "[字幕] ")
+            lang = target_lang or self.settings.translate_target_lang
+            m = mode or self.settings.translate_mode
+            em = embed_mode or self.settings.sub_embed_mode or "hard"
+            ff = find_ffmpeg(self.settings)
+
+            if is_video:
+                import shutil
+                from pathlib import Path as _P
+
+                vp = _P(src_path)
+                self.engine.log("app", f"开始为本地视频生成字幕：{vp.name}", "[字幕] ")
+                self._push_event("sub_translate_progress", {"percent": 4, "message": "正在加载本地 AI 语音模型..."})
+                asr = transcribe_video_to_srt(
+                    vp,
+                    ffmpeg_bin=ff,
+                    model_size=self.settings.whisper_model or "base",
+                    proxy=self.settings.proxy,
+                    context_hint=vp.stem,
+                    on_progress=lambda pct, msg: self._push_event(
+                        "sub_translate_progress", {"percent": int(pct * 0.5), "message": msg}
+                    ),
+                )
+                if not asr.get("ok"):
+                    self.engine.log("error", asr.get("error", "语音识别失败"), "[字幕] ")
+                    self._push_event("sub_translate_done", asr)
+                    return
+
+                final_srt = asr["output_path"]
+                cue_count = asr["cue_count"]
+
+                if do_translate:
+                    self._push_event("sub_translate_progress", {"percent": 55, "message": f"正在翻译 {cue_count} 条字幕 → {lang}..."})
+                    tr = translate_subtitle_file(
+                        final_srt,
+                        target_lang=lang,
+                        mode=m,
+                        proxy=self.settings.proxy,
+                        on_progress=lambda pct, msg: self._push_event(
+                            "sub_translate_progress", {"percent": 55 + int(pct * 0.25), "message": msg}
+                        ),
+                    )
+                    if tr.get("ok"):
+                        final_srt = tr["output_path"]
+                        cue_count = tr["cue_count"]
+                    else:
+                        self.engine.log("warning", f"翻译失败，将使用原识别字幕：{tr.get('error')}", "[字幕] ")
+
+                output_final = final_srt
+                if em in ("hard", "soft") and ff:
+                    out_video = vp.with_name(f"{vp.stem}_字幕版{vp.suffix}")
+                    shutil.copy2(vp, out_video)
+                    if em == "hard":
+                        self._push_event("sub_translate_progress", {"percent": 86, "message": "正在将字幕烧录到视频画面..."})
+                        ok, err = burn_srt_into_video(str(out_video), final_srt, ff)
+                        if ok:
+                            output_final = str(out_video)
+                        else:
+                            out_video.unlink(missing_ok=True)
+                            self.engine.log("warning", f"硬字幕烧录失败：{err}", "[字幕] ")
+                    else:
+                        self._push_event("sub_translate_progress", {"percent": 86, "message": "正在嵌入软字幕轨..."})
+                        if embed_srt_into_video(str(out_video), final_srt, ff, target_lang=lang):
+                            output_final = str(out_video)
+                        else:
+                            out_video.unlink(missing_ok=True)
+
+                self.engine.log("app", f"本地视频字幕处理完成：{output_final}", "[字幕] ")
+                self._push_event("sub_translate_done", {
+                    "ok": True,
+                    "output_path": output_final,
+                    "subtitle_path": final_srt,
+                    "cue_count": cue_count,
+                    "is_video": True,
+                })
+                return
+
+            self.engine.log("app", f"开始翻译本地字幕：{src_path} → {lang}", "[字幕] ")
             self._push_event("sub_translate_progress", {"percent": 5, "message": "正在解析字幕文件..."})
             out = translate_subtitle_file(
                 src_path,
-                target_lang=target_lang or self.settings.translate_target_lang,
-                mode=mode or self.settings.translate_mode,
+                target_lang=lang,
+                mode=m,
                 proxy=self.settings.proxy,
                 on_progress=lambda pct, msg: self._push_event(
                     "sub_translate_progress", {"percent": pct, "message": msg}
@@ -292,7 +384,7 @@ class AppBridge:
             self._push_event("sub_translate_done", out)
 
         threading.Thread(target=worker, daemon=True).start()
-        return {"ok": True, "started": True, "source": src_path}
+        return {"ok": True, "started": True, "source": src_path, "is_video": is_video}
 
     # --------------------------------------------------------------- edge cookies sync
     def get_edge_cookie_status(self) -> dict[str, Any]:

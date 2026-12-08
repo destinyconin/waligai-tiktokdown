@@ -506,16 +506,14 @@ def build_download_args(
 
     has_ff = bool(find_ffmpeg(s))
 
-    # Subtitles (download SRT cleanly; if translate_subs is on, embed translated SRT after translation)
-    need_subs = s.write_subs or s.embed_subs or s.translate_subs
+    # Subtitles: download platform SRT if available; AI ASR fallback, translation & hard/soft embedding run in post-processing
+    need_subs = s.write_subs or s.translate_subs
     if need_subs:
         a.append("--write-subs")
         if s.write_auto_subs or s.translate_subs:
             a.append("--write-auto-subs")
         if has_ff:
             a += ["--convert-subs", "srt"]
-        if s.embed_subs and kind != "audio" and not s.translate_subs and has_ff:
-            a.append("--embed-subs")
         langs = s.sub_langs.strip()
         if not langs:
             langs = "zh.*,en.*,ja.*,ko.*,-live_chat"

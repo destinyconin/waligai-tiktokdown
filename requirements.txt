@@ -1,5 +1,6 @@
 yt-dlp[default]>=2024.10.22
 yt-dlp-ejs>=0.3.0
+faster-whisper>=1.1.0
 pywebview>=5.3
 Pillow>=10.0
 pyinstaller>=6.0
