@@ -34,6 +34,7 @@ from .options import (
 )
 from .storage import JsonListStore, Settings, app_data_dir, default_download_dir, disk_space_info
 from .subtitles import (
+    SUBTITLE_FONTS,
     TRANSLATE_TARGETS,
     WHISPER_MODELS,
     burn_srt_into_video,
@@ -192,6 +193,7 @@ class AppBridge:
             "edge_cookies": edge_summary,
             "translate_targets": TRANSLATE_TARGETS,
             "whisper_models": WHISPER_MODELS,
+            "subtitle_fonts": SUBTITLE_FONTS,
         }
 
     def trigger_startup_update_check(self) -> dict[str, Any]:
@@ -339,7 +341,18 @@ class AppBridge:
                     shutil.copy2(vp, out_video)
                     if em == "hard":
                         self._push_event("sub_translate_progress", {"percent": 86, "message": "正在将字幕烧录到视频画面..."})
-                        ok, err = burn_srt_into_video(str(out_video), final_srt, ff)
+                        style = {
+                            "font_name": self.settings.sub_font_name,
+                            "font_size": self.settings.sub_font_size,
+                            "position": self.settings.sub_position,
+                            "margin_v": self.settings.sub_margin_v,
+                            "color": self.settings.sub_color,
+                            "secondary_color": self.settings.sub_secondary_color,
+                            "outline_color": self.settings.sub_outline_color,
+                            "outline_width": self.settings.sub_outline_width,
+                            "bg_box": self.settings.sub_bg_box,
+                        }
+                        ok, err = burn_srt_into_video(str(out_video), final_srt, ff, style=style)
                         if ok:
                             output_final = str(out_video)
                         else:

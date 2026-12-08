@@ -40,6 +40,23 @@ WHISPER_MODELS: list[dict[str, str]] = [
     {"id": "medium", "label": "Medium（专业级 · ~1.5GB）"},
 ]
 
+SUBTITLE_FONTS: list[dict[str, str]] = [
+    {"id": "DouyinSans", "label": "抖音美好体（内置默认）", "css": "'DouyinSans', 'Microsoft YaHei UI', sans-serif"},
+    {"id": "Microsoft YaHei UI", "label": "微软雅黑（清晰现代）", "css": "'Microsoft YaHei UI', sans-serif"},
+    {"id": "SimHei", "label": "黑体（粗犷醒目）", "css": "'SimHei', sans-serif"},
+    {"id": "Noto Sans SC", "label": "思源黑体（Noto Sans SC）", "css": "'Noto Sans SC', 'Microsoft YaHei UI', sans-serif"},
+    {"id": "KaiTi", "label": "楷体（国风优雅）", "css": "'KaiTi', serif"},
+    {"id": "FangSong", "label": "仿宋（文艺字幕）", "css": "'FangSong', serif"},
+    {"id": "Arial", "label": "Arial（英文字幕）", "css": "Arial, sans-serif"},
+    {"id": "Impact", "label": "Impact（美式粗体）", "css": "Impact, sans-serif"},
+]
+
+
+def bundled_fonts_dir() -> Path:
+    if getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS"):
+        return Path(sys._MEIPASS) / "videdown" / "web" / "fonts"  # type: ignore[attr-defined]
+    return Path(__file__).resolve().parent / "web" / "fonts"
+
 TIME_RE = re.compile(
     r"(?:(\d{1,2}):)?(\d{2}):(\d{2})[.,](\d{3})\s*-->\s*(?:(\d{1,2}):)?(\d{2}):(\d{2})[.,](\d{3})"
 )
@@ -255,6 +272,53 @@ def _split_long_cue(start_ms: int, end_ms: int, text: str) -> list[Cue]:
     return out
 
 
+def _cues_from_segment(seg: Any) -> list[Cue]:
+    """Build crisp, tightly timed cues using Whisper word timestamps (or punctuation fallback)."""
+    words = list(getattr(seg, "words", None) or [])
+    if words:
+        cues: list[Cue] = []
+        buf_words: list[Any] = []
+        buf_text = ""
+
+        def flush() -> None:
+            nonlocal buf_words, buf_text
+            txt = buf_text.replace("\ufffd", "").strip().rstrip("，,")
+            if txt and buf_words:
+                s_ms = int(round((buf_words[0].start or seg.start) * 1000))
+                e_ms = max(s_ms + 300, int(round((buf_words[-1].end or seg.end) * 1000)))
+                cues.append(Cue(s_ms, e_ms, txt))
+            buf_words = []
+            buf_text = ""
+
+        for w in words:
+            wt = (getattr(w, "word", "") or "").replace("\ufffd", "")
+            if not wt.strip():
+                continue
+            # Pause gap between words -> natural sentence boundary
+            if buf_words and w.start is not None and buf_words[-1].end is not None:
+                if (w.start - buf_words[-1].end) >= 0.45 and len(buf_text.strip()) >= 3:
+                    flush()
+            buf_words.append(w)
+            buf_text += wt
+            cur = buf_text.strip()
+            has_cjk = any("\u4e00" <= ch <= "\u9fff" for ch in cur)
+            max_len = 18 if has_cjk else 44
+            if cur and cur[-1] in "。！？!?；;，," and len(cur) >= (6 if has_cjk else 16):
+                flush()
+            elif len(cur) >= max_len:
+                flush()
+        flush()
+        if cues:
+            return cues
+
+    txt = (getattr(seg, "text", "") or "").replace("\ufffd", "").strip()
+    if not txt:
+        return []
+    s_ms = int(round(seg.start * 1000))
+    e_ms = max(s_ms + 300, int(round(seg.end * 1000)))
+    return _split_long_cue(s_ms, e_ms, txt)
+
+
 def transcribe_video_to_srt(
     video_filepath: str | Path,
     ffmpeg_bin: str = "",
@@ -297,45 +361,31 @@ def transcribe_video_to_srt(
         if on_progress:
             on_progress(18, "正在 AI 识别视频语音...")
 
-        # Use sanitized video title as optional Whisper vocabulary hint (greatly improves proper nouns & Simplified Chinese)
-        prompt: str | None = None
-        hint = re.sub(r"\[[^\]]+\]|#", " ", (context_hint or "")).strip()
-        hint = re.sub(r"\s+", " ", hint)[:120]
-        if hint and not hint.lower().startswith("http"):
-            has_cjk = any("\u4e00" <= ch <= "\u9fff" for ch in hint)
-            prompt = f"以下是简体中文语音：{hint}。" if has_cjk else hint
+        # Use word_timestamps=True + condition_on_previous_text=False + vad_filter=False so Whisper
+        # NEVER drops subsequent sentences after sentence #1 even over loud BGM!
+        segments, info = model.transcribe(
+            audio_input,
+            beam_size=5,
+            vad_filter=False,
+            condition_on_previous_text=False,
+            word_timestamps=True,
+            no_speech_threshold=0.75,
+        )
+        total_dur = float(getattr(info, "duration", 0.0) or 0.0)
+        detected_lang = str(getattr(info, "language", "") or "auto")
 
-        def _collect(use_vad: bool) -> tuple[list[Cue], str]:
-            kw: dict[str, Any] = {
-                "beam_size": 5,
-                "vad_filter": use_vad,
-                "condition_on_previous_text": True,
-                "initial_prompt": prompt,
-            }
-            if use_vad:
-                kw["vad_parameters"] = {"threshold": 0.25, "min_silence_duration_ms": 350}
-            segments, info = model.transcribe(audio_input, **kw)
-            total_dur = float(getattr(info, "duration", 0.0) or 0.0)
-            lang = str(getattr(info, "language", "") or "auto")
-            found: list[Cue] = []
-            for seg in segments:
-                txt = (seg.text or "").replace("\ufffd", "").strip()
-                if not txt:
-                    continue
-                s_ms = int(round(seg.start * 1000))
-                e_ms = max(s_ms + 300, int(round(seg.end * 1000)))
-                found.extend(_split_long_cue(s_ms, e_ms, txt))
-                if on_progress and total_dur > 0:
-                    pct = min(98, 18 + int((seg.end / total_dur) * 80))
-                    on_progress(pct, f"AI 语音识别中 {pct}% ({lang})...")
-            return found, lang
-
-        cues, detected_lang = _collect(use_vad=True)
-        if not cues:
-            # Retry once without VAD in case loud background music masked speech
-            if on_progress:
-                on_progress(50, "正在全音轨重新识别人声...")
-            cues, detected_lang = _collect(use_vad=False)
+        cues: list[Cue] = []
+        for seg in segments:
+            # Skip obvious pure-music hallucination segments
+            ns_prob = float(getattr(seg, "no_speech_prob", 0.0) or 0.0)
+            avg_lp = float(getattr(seg, "avg_logprob", 0.0) or 0.0)
+            if ns_prob > 0.78 and avg_lp < -1.0:
+                continue
+            seg_cues = _cues_from_segment(seg)
+            cues.extend(seg_cues)
+            if on_progress and total_dur > 0:
+                pct = min(98, 18 + int((seg.end / total_dur) * 80))
+                on_progress(pct, f"AI 语音识别中 {pct}% ({detected_lang})...")
 
         if not cues:
             return {"ok": False, "no_speech": True, "error": "未在视频音轨中检测到清晰人声（可能为纯音乐或静音视频）"}
@@ -572,16 +622,63 @@ def _ass_escape(text: str) -> str:
     return text.replace("\\", r"\\").replace("{", r"\{").replace("}", r"\}")
 
 
-def _write_styled_ass(cues: list[Cue], out_ass: Path, width: int, height: int) -> None:
-    """Create a sharp, aspect-ratio-aware ASS subtitle file for crisp FFmpeg burn-in."""
-    is_vertical = height > width
-    base_dim = min(width, height)
-    # Clean readable sizing for both 9:16 Douyin/TikTok and 16:9 YouTube
-    font_primary = max(24, int(round(base_dim * (0.048 if is_vertical else 0.044))))
-    font_secondary = max(18, int(round(font_primary * 0.78)))
-    outline = max(2.0, round(font_primary * 0.075, 1))
-    margin_lr = max(28, int(round(width * 0.055)))
-    margin_v = max(36, int(round(height * (0.11 if is_vertical else 0.055))))
+def _hex_to_ass_color(hex_color: str, alpha_hex: str = "00") -> str:
+    """Convert #RRGGBB to ASS &HAABBGGRR."""
+    c = (hex_color or "#FFFFFF").strip().lstrip("#")
+    if len(c) == 3:
+        c = "".join(ch * 2 for ch in c)
+    if len(c) != 6 or not all(ch in "0123456789abcdefABCDEF" for ch in c):
+        c = "FFFFFF"
+    r, g, b = c[0:2], c[2:4], c[4:6]
+    return f"&H{alpha_hex}{b.upper()}{g.upper()}{r.upper()}"
+
+
+def _write_styled_ass(
+    cues: list[Cue],
+    out_ass: Path,
+    width: int,
+    height: int,
+    style: dict[str, Any] | None = None,
+) -> None:
+    """Create a custom-styled ASS subtitle file (defaulting to DouyinSans / 抖音美好体)."""
+    st = style or {}
+    font_name = str(st.get("font_name") or "DouyinSans").strip() or "DouyinSans"
+    base_size_ref = int(st.get("font_size") or 50)  # reference size at min(w,h)=1080
+    position = str(st.get("position") or "bottom")
+    margin_v_pct = int(st.get("margin_v") if st.get("margin_v") is not None else 12)
+    primary_hex = str(st.get("color") or "#FFFFFF")
+    secondary_hex = str(st.get("secondary_color") or "#FFE64D")
+    outline_hex = str(st.get("outline_color") or "#12141A")
+    outline_w_ref = int(st.get("outline_width") if st.get("outline_width") is not None else 3)
+    bg_box = bool(st.get("bg_box", False))
+
+    scale = min(width, height) / 1080.0
+    font_primary = max(20, int(round(base_size_ref * scale)))
+    font_secondary = max(16, int(round(font_primary * 0.78)))
+    outline = round(max(0.0, outline_w_ref * scale), 1)
+    margin_lr = max(24, int(round(width * 0.055)))
+
+    if position == "top":
+        alignment = 8
+        margin_v = max(24, int(round(height * (margin_v_pct / 100.0))))
+    elif position == "center":
+        alignment = 5
+        margin_v = 20
+    elif position == "lower_mid":
+        alignment = 2
+        margin_v = max(40, int(round(height * (max(margin_v_pct, 22) / 100.0))))
+    else:  # "bottom"
+        alignment = 2
+        margin_v = max(24, int(round(height * (margin_v_pct / 100.0))))
+
+    primary_ass = _hex_to_ass_color(primary_hex, "00")
+    secondary_ass = _hex_to_ass_color(secondary_hex, "00")
+    outline_ass = _hex_to_ass_color(outline_hex, "00")
+    back_ass = "&H78000000" if bg_box else "&H80000000"
+    border_style = 3 if bg_box else 1
+    shadow = 0.0 if bg_box else round(max(0.8, 1.4 * scale), 1)
+    if bg_box and outline < 4.0:
+        outline = round(max(4.0, 6.0 * scale), 1)
 
     header = f"""[Script Info]
 ScriptType: v4.00+
@@ -592,7 +689,7 @@ ScaledBorderAndShadow: yes
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Default,Microsoft YaHei UI,{font_primary},&H00FFFFFF,&H00FFFFFF,&H0012141A,&H80000000,-1,0,0,0,100,100,0,0,1,{outline},1.2,2,{margin_lr},{margin_lr},{margin_v},1
+Style: Default,{font_name},{font_primary},{primary_ass},{primary_ass},{outline_ass},{back_ass},-1,0,0,0,100,100,0,0,{border_style},{outline},{shadow},{alignment},{margin_lr},{margin_lr},{margin_v},1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
@@ -603,10 +700,9 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         if not raw_lines:
             continue
         if len(raw_lines) >= 2:
-            # Translated line (bold crisp white) on top + original line (slightly smaller warm-silver) below
             top = _ass_escape(raw_lines[0])
             bottom = _ass_escape(" ".join(raw_lines[1:]))
-            body = f"{top}\\N{{\\fs{font_secondary}\\b0\\c&H00D8E8F8&}}{bottom}"
+            body = f"{top}\\N{{\\fs{font_secondary}\\c{secondary_ass}&}}{bottom}"
         else:
             body = _ass_escape(raw_lines[0])
         lines.append(f"Dialogue: 0,{_fmt_ass_time(c.start_ms)},{_fmt_ass_time(c.end_ms)},Default,,0,0,0,,{body}\n")
@@ -617,8 +713,9 @@ def burn_srt_into_video(
     video_filepath: str,
     srt_filepath: str,
     ffmpeg_bin: str,
+    style: dict[str, Any] | None = None,
 ) -> tuple[bool, str]:
-    """Burn styled hard subtitles directly onto the video frames using FFmpeg libass."""
+    """Burn custom-styled hard subtitles directly onto video frames using FFmpeg libass + bundled DouyinSans."""
     vp = Path(video_filepath)
     sp = Path(srt_filepath)
     if not (vp.is_file() and sp.is_file() and ffmpeg_bin):
@@ -631,16 +728,27 @@ def burn_srt_into_video(
     w, h = _probe_video_dimensions(vp, ffmpeg_bin)
     tmp_dir = Path(tempfile.mkdtemp(prefix="ttd_burn_"))
     try:
-        # Use short ASCII filenames inside tmp_dir to completely avoid Windows path-escaping issues in FFmpeg!
+        # Copy bundled DouyinSansBold.ttf into tmp_dir so `ass=sub.ass:fontsdir=.` always finds it cleanly
+        fdir = bundled_fonts_dir()
+        has_local_fonts = False
+        if fdir.is_dir():
+            for fp in fdir.glob("*.[to]tf"):
+                try:
+                    shutil.copy2(fp, tmp_dir / fp.name)
+                    has_local_fonts = True
+                except OSError:
+                    pass
+
         ass_file = tmp_dir / "sub.ass"
-        _write_styled_ass(cues, ass_file, w, h)
+        _write_styled_ass(cues, ass_file, w, h, style=style)
         ext = vp.suffix.lower() if vp.suffix.lower() in (".mp4", ".mkv", ".mov") else ".mp4"
         tmp_out = tmp_dir / f"out{ext}"
 
+        vf = "ass=sub.ass:fontsdir=." if has_local_fonts else "ass=sub.ass"
         cmd = [
             ffmpeg_bin, "-y", "-hide_banner", "-loglevel", "error",
             "-i", str(vp),
-            "-vf", "ass=sub.ass",
+            "-vf", vf,
             "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p",
             "-c:a", "copy",
         ]

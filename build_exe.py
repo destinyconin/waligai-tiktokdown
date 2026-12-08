@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parent
 DIST = ROOT / "dist"
 BUILD = ROOT / "build"
 APP_DIST = DIST / "TikTokDown"
-APP_VERSION = "1.0.2"
+APP_VERSION = "1.0.3"
 SETUP_NAME = f"TikTokDown-Setup-v{APP_VERSION}"
 
 

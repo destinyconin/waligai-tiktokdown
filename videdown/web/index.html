@@ -252,9 +252,14 @@
                 <option value="none">仅存SRT</option>
               </select>
             </div>
-            <button type="button" class="text-pill-btn" id="btn-quick-local-sub" title="选择本地视频（AI 识别+翻译+烧录字幕）或 .srt/.vtt 字幕文件">
-              本地视频/字幕
-            </button>
+            <div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
+              <button type="button" class="text-pill-btn" id="btn-quick-sub-style" title="自定义字幕字体（默认抖音美好体）、大小、位置与颜色">
+                字幕样式
+              </button>
+              <button type="button" class="text-pill-btn" id="btn-quick-local-sub" title="选择本地视频（AI 识别+翻译+烧录字幕）或 .srt/.vtt 字幕文件">
+                本地视频/字幕
+              </button>
+            </div>
           </div>
           <button class="cta-primary-btn" id="btn-download">
             <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
@@ -546,6 +551,90 @@
           <div style="display:flex;align-items:center;justify-content:space-between;margin-top:8px;">
             <span style="font-size:12px;color:var(--ink-3);">给电脑中已有的视频（AI 识别+翻译+硬字幕）或 .srt/.vtt 字幕文件处理</span>
             <button type="button" class="neu-btn xs-btn" id="btn-settings-local-sub">选择本地视频/字幕…</button>
+          </div>
+
+          <!-- Subtitle Visual Styling Studio (Live Preview) -->
+          <div class="sub-style-card" id="sub-style-section">
+            <div class="sub-style-head">
+              <div>
+                <div class="toggle-title">硬字幕外观样式（实时预览）</div>
+                <div class="toggle-desc">默认使用开源「抖音美好体」，自定义字体、字号、位置与配色后实时生效</div>
+              </div>
+              <button type="button" class="text-pill-btn" id="btn-reset-sub-style">恢复默认样式</button>
+            </div>
+
+            <div class="sub-preview-stage" id="sub-preview-stage">
+              <div class="sub-preview-caption" id="sub-preview-caption">
+                <div class="sub-pv-main" id="sub-pv-main">Only then did I understand how great this pair is</div>
+                <div class="sub-pv-sub" id="sub-pv-sub">才懂这双拖鞋的含金量 · 抖音美好体</div>
+              </div>
+            </div>
+
+            <div class="field-grid-2">
+              <div class="field-row">
+                <label>字幕字体</label>
+                <select class="neu-select" id="set-sub-font"></select>
+              </div>
+              <div class="field-row">
+                <label>字幕位置</label>
+                <select class="neu-select" id="set-sub-position">
+                  <option value="bottom">画面底部（默认）</option>
+                  <option value="lower_mid">中下方（避开抖音底栏）</option>
+                  <option value="center">画面居中</option>
+                  <option value="top">画面顶部</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="field-grid-2">
+              <div class="field-row">
+                <label>字体大小：<strong id="lbl-sub-size">50</strong> px</label>
+                <input type="range" class="neu-range" id="set-sub-size" min="24" max="96" step="2" />
+              </div>
+              <div class="field-row">
+                <label>上下边距：<strong id="lbl-sub-margin">12</strong>%</label>
+                <input type="range" class="neu-range" id="set-sub-margin" min="2" max="40" step="1" />
+              </div>
+            </div>
+
+            <div class="field-grid-3">
+              <div class="field-row">
+                <label>主字幕颜色</label>
+                <div class="color-row">
+                  <input type="color" class="neu-color" id="set-sub-color" value="#ffffff" />
+                  <div class="swatch-group" data-color-target="set-sub-color">
+                    <button type="button" class="swatch" data-hex="#FFFFFF" style="background:#FFFFFF" title="纯白"></button>
+                    <button type="button" class="swatch" data-hex="#FFE64D" style="background:#FFE64D" title="抖音热黄"></button>
+                    <button type="button" class="swatch" data-hex="#5CE1E6" style="background:#5CE1E6" title="清透青"></button>
+                    <button type="button" class="swatch" data-hex="#FF9EB5" style="background:#FF9EB5" title="樱花粉"></button>
+                  </div>
+                </div>
+              </div>
+              <div class="field-row">
+                <label>副字幕颜色（双语）</label>
+                <div class="color-row">
+                  <input type="color" class="neu-color" id="set-sub-sec-color" value="#ffe64d" />
+                  <div class="swatch-group" data-color-target="set-sub-sec-color">
+                    <button type="button" class="swatch" data-hex="#FFE64D" style="background:#FFE64D" title="抖音热黄"></button>
+                    <button type="button" class="swatch" data-hex="#FFFFFF" style="background:#FFFFFF" title="纯白"></button>
+                    <button type="button" class="swatch" data-hex="#D8E8F8" style="background:#D8E8F8" title="冰雾白"></button>
+                    <button type="button" class="swatch" data-hex="#FFB347" style="background:#FFB347" title="暖琥珀"></button>
+                  </div>
+                </div>
+              </div>
+              <div class="field-row">
+                <label>描边颜色 & 粗细 (<strong id="lbl-sub-outline">3</strong>)</label>
+                <div class="color-row">
+                  <input type="color" class="neu-color" id="set-sub-outline-color" value="#12141a" />
+                  <input type="range" class="neu-range" id="set-sub-outline-width" min="0" max="8" step="1" style="flex:1" />
+                </div>
+              </div>
+            </div>
+
+            <label class="updater-check-row" style="margin-top:2px;">
+              <input type="checkbox" class="neu-switch" id="set-sub-bg-box" />
+              <span>启用半透明深色字幕底框（背景杂乱时提升可读性）</span>
+            </label>
           </div>
           <div class="toggle-group" style="margin-top: 12px;">
             <label class="toggle-item">

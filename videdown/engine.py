@@ -246,6 +246,7 @@ class DownloadTask:
     sub_embed_mode: str = "hard"
     ai_generate_subs: bool = True
     whisper_model: str = "base"
+    sub_style: dict[str, Any] = field(default_factory=dict)
     error: str = ""
     hint: str = ""
     created_at: int = field(default_factory=lambda: int(time.time()))
@@ -508,6 +509,17 @@ class DownloadEngine:
                     sub_embed_mode=str(self.settings.sub_embed_mode or ("hard" if self.settings.embed_subs else "none")),
                     ai_generate_subs=bool(self.settings.ai_generate_subs),
                     whisper_model=str(self.settings.whisper_model or "base"),
+                    sub_style={
+                        "font_name": self.settings.sub_font_name,
+                        "font_size": self.settings.sub_font_size,
+                        "position": self.settings.sub_position,
+                        "margin_v": self.settings.sub_margin_v,
+                        "color": self.settings.sub_color,
+                        "secondary_color": self.settings.sub_secondary_color,
+                        "outline_color": self.settings.sub_outline_color,
+                        "outline_width": self.settings.sub_outline_width,
+                        "bg_box": self.settings.sub_bg_box,
+                    },
                 )
                 self._tasks.insert(0, task)
                 created.append(task.to_public())
@@ -802,7 +814,7 @@ class DownloadEngine:
             task.state = "postprocessing"
             task.status_text = "正在将字幕烧录到视频画面..."
             push(True)
-            ok, err = burn_srt_into_video(task.filepath, str(final_srt), ff)
+            ok, err = burn_srt_into_video(task.filepath, str(final_srt), ff, style=task.sub_style)
             if ok:
                 self.log("app", "已将字幕清晰烧录到视频画面（硬字幕）", f"[#{task.id}] ")
                 task.sub_result_tag = "已完成 · 已烧录硬字幕"

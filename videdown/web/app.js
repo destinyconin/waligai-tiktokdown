@@ -5,9 +5,10 @@
   const URL_RE = /https?:\/\/[^\s<>"'）】》\]]+/gi;
 
   const state = {
-    env: { ytdlp_version: "", ffmpeg_ok: true, ffmpeg_path: "", version: "1.0.0" },
+    env: { ytdlp_version: "", ffmpeg_ok: true, ffmpeg_path: "", version: "1.0.3" },
     settings: {},
     translateTargets: [],
+    subtitleFonts: [],
     updateInfo: null,
     updateReady: false,
     defaultFormats: { video: [], audio: [] },
@@ -817,6 +818,55 @@
   }
 
   // ------------------------------------------------------------------ modals
+  function updateSubStylePreview() {
+    const stage = $("sub-preview-stage");
+    const cap = $("sub-preview-caption");
+    const mainEl = $("sub-pv-main");
+    const subEl = $("sub-pv-sub");
+    if (!stage || !cap) return;
+
+    const fontId = $("set-sub-font").value || "DouyinSans";
+    const fontMeta = (state.subtitleFonts || []).find((f) => f.id === fontId);
+    const fontCss = (fontMeta && fontMeta.css) || `'${fontId}', 'Microsoft YaHei UI', sans-serif`;
+    const sizeRef = Number($("set-sub-size").value) || 50;
+    const pos = $("set-sub-position").value || "bottom";
+    const marginPct = Number($("set-sub-margin").value) || 12;
+    const color = $("set-sub-color").value || "#FFFFFF";
+    const secColor = $("set-sub-sec-color").value || "#FFE64D";
+    const outlineColor = $("set-sub-outline-color").value || "#12141A";
+    const outlineW = Number($("set-sub-outline-width").value ?? 3);
+    const bgBox = $("set-sub-bg-box").checked;
+
+    $("lbl-sub-size").textContent = sizeRef;
+    $("lbl-sub-margin").textContent = marginPct;
+    $("lbl-sub-outline").textContent = outlineW;
+
+    // Position alignment inside preview stage
+    stage.style.justifyContent = pos === "top" ? "flex-start" : pos === "center" ? "center" : "flex-end";
+    const effPct = pos === "lower_mid" ? Math.max(marginPct, 22) : marginPct;
+    const padPx = pos === "center" ? 10 : Math.round((effPct / 100) * 110);
+    stage.style.paddingTop = pos === "top" ? `${padPx}px` : "10px";
+    stage.style.paddingBottom = pos === "bottom" || pos === "lower_mid" ? `${padPx}px` : "10px";
+
+    const pvPx = Math.max(12, Math.round(sizeRef * 0.34));
+    cap.style.fontFamily = fontCss;
+    cap.style.background = bgBox ? "rgba(12, 14, 18, 0.56)" : "transparent";
+    cap.style.padding = bgBox ? "5px 12px" : "0";
+
+    const ow = bgBox ? 0 : Math.max(0, Math.round(outlineW * 0.45 * 10) / 10);
+    const strokeShadow = ow > 0
+      ? `${ow}px ${ow}px 0 ${outlineColor}, -${ow}px -${ow}px 0 ${outlineColor}, ${ow}px -${ow}px 0 ${outlineColor}, -${ow}px ${ow}px 0 ${outlineColor}, 0 2px 6px rgba(0,0,0,0.55)`
+      : "0 2px 5px rgba(0,0,0,0.45)";
+
+    mainEl.style.fontSize = `${pvPx}px`;
+    mainEl.style.color = color;
+    mainEl.style.textShadow = strokeShadow;
+
+    subEl.style.fontSize = `${Math.max(10, Math.round(pvPx * 0.78))}px`;
+    subEl.style.color = secColor;
+    subEl.style.textShadow = strokeShadow;
+  }
+
   function openSettings(tab = "general") {
     const s = state.settings;
     $("set-output-dir").value = s.output_dir || "";
@@ -848,6 +898,16 @@
     $("set-translate-subs").checked = !!s.translate_subs;
     $("set-translate-lang").value = s.translate_target_lang || "zh-CN";
     $("set-translate-mode").value = s.translate_mode || "bilingual";
+    $("set-sub-font").value = s.sub_font_name || "DouyinSans";
+    $("set-sub-size").value = s.sub_font_size || 50;
+    $("set-sub-position").value = s.sub_position || "bottom";
+    $("set-sub-margin").value = s.sub_margin_v ?? 12;
+    $("set-sub-color").value = s.sub_color || "#FFFFFF";
+    $("set-sub-sec-color").value = s.sub_secondary_color || "#FFE64D";
+    $("set-sub-outline-color").value = s.sub_outline_color || "#12141A";
+    $("set-sub-outline-width").value = s.sub_outline_width ?? 3;
+    $("set-sub-bg-box").checked = !!s.sub_bg_box;
+    updateSubStylePreview();
     $("set-embed-thumb").checked = !!s.embed_thumbnail;
     $("set-embed-meta").checked = !!s.embed_metadata;
     $("set-sponsorblock").checked = !!s.sponsorblock;
@@ -901,6 +961,15 @@
       translate_subs: $("set-translate-subs").checked,
       translate_target_lang: $("set-translate-lang").value,
       translate_mode: $("set-translate-mode").value,
+      sub_font_name: $("set-sub-font").value || "DouyinSans",
+      sub_font_size: Number($("set-sub-size").value) || 50,
+      sub_position: $("set-sub-position").value || "bottom",
+      sub_margin_v: Number($("set-sub-margin").value) || 12,
+      sub_color: $("set-sub-color").value || "#FFFFFF",
+      sub_secondary_color: $("set-sub-sec-color").value || "#FFE64D",
+      sub_outline_color: $("set-sub-outline-color").value || "#12141A",
+      sub_outline_width: Number($("set-sub-outline-width").value ?? 3),
+      sub_bg_box: $("set-sub-bg-box").checked,
       embed_thumbnail: $("set-embed-thumb").checked,
       embed_metadata: $("set-embed-meta").checked,
       embed_chapters: $("set-embed-meta").checked,
@@ -1381,6 +1450,48 @@
         toast(r.is_video ? "正在 AI 识别语音并生成字幕，进度见底部状态栏" : "开始翻译字幕，进度见底部状态栏");
       }
     }
+    $("btn-quick-sub-style").addEventListener("click", () => {
+      openSettings("post");
+      setTimeout(() => {
+        const el = $("sub-style-section");
+        if (el) el.scrollIntoView({ behavior: "smooth", block: "start" });
+      }, 60);
+    });
+    [
+      "set-sub-font", "set-sub-size", "set-sub-position", "set-sub-margin",
+      "set-sub-color", "set-sub-sec-color", "set-sub-outline-color",
+      "set-sub-outline-width", "set-sub-bg-box",
+    ].forEach((id) => {
+      const el = $(id);
+      if (el) {
+        el.addEventListener("input", updateSubStylePreview);
+        el.addEventListener("change", updateSubStylePreview);
+      }
+    });
+    document.querySelectorAll(".swatch-group").forEach((grp) => {
+      const targetId = grp.dataset.colorTarget;
+      grp.querySelectorAll(".swatch").forEach((sw) => {
+        sw.addEventListener("click", () => {
+          const inp = $(targetId);
+          if (inp) {
+            inp.value = sw.dataset.hex;
+            updateSubStylePreview();
+          }
+        });
+      });
+    });
+    $("btn-reset-sub-style").addEventListener("click", () => {
+      $("set-sub-font").value = "DouyinSans";
+      $("set-sub-size").value = 50;
+      $("set-sub-position").value = "bottom";
+      $("set-sub-margin").value = 12;
+      $("set-sub-color").value = "#FFFFFF";
+      $("set-sub-sec-color").value = "#FFE64D";
+      $("set-sub-outline-color").value = "#12141A";
+      $("set-sub-outline-width").value = 3;
+      $("set-sub-bg-box").checked = false;
+      updateSubStylePreview();
+    });
     $("btn-quick-local-sub").addEventListener("click", () => {
       pickAndTranslateLocalSub(
         $("quick-translate-lang").value,
@@ -1528,6 +1639,7 @@
     state.settings = data.settings || {};
     state.templates = data.templates || [];
     state.translateTargets = data.translate_targets || [];
+    state.subtitleFonts = data.subtitle_fonts || [];
     state.defaultFormats = data.default_formats || { video: [], audio: [] };
     state.tasks = data.tasks || [];
     state.history = data.history || [];
@@ -1548,6 +1660,12 @@
       .join("");
     if (wmOpts) {
       $("set-whisper-model").innerHTML = wmOpts;
+    }
+    const fontOpts = (state.subtitleFonts || [])
+      .map((f) => `<option value="${esc(f.id)}">${esc(f.label)}</option>`)
+      .join("");
+    if (fontOpts) {
+      $("set-sub-font").innerHTML = fontOpts;
     }
 
     resetToDefaultFormats();

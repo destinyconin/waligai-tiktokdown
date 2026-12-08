@@ -104,6 +104,16 @@ class Settings:
     translate_subs: bool = False
     translate_target_lang: str = "zh-CN"
     translate_mode: str = "bilingual"  # "bilingual" | "translated"
+    # --- subtitle visual styling (for hard-sub burn-in) ---
+    sub_font_name: str = "DouyinSans"  # 默认抖音美好体
+    sub_font_size: int = 50            # 基于 1080p 短边的参考字号 (24-96)
+    sub_position: str = "bottom"       # "bottom" | "lower_mid" | "center" | "top"
+    sub_margin_v: int = 12             # 距上下边缘百分比 (2-40)
+    sub_color: str = "#FFFFFF"         # 主字幕颜色
+    sub_secondary_color: str = "#FFE64D"  # 双语副字幕颜色
+    sub_outline_color: str = "#12141A" # 描边颜色
+    sub_outline_width: int = 3         # 描边粗细 (0-8)
+    sub_bg_box: bool = False           # 是否显示半透明深色底框
     # --- post-processing ---
     embed_thumbnail: bool = True
     embed_metadata: bool = True
@@ -180,6 +190,9 @@ class Settings:
         self.max_concurrent = max(1, min(6, self.max_concurrent))
         self.concurrent_fragments = max(1, min(16, self.concurrent_fragments))
         self.retries = max(0, min(50, self.retries))
+        self.sub_font_size = max(24, min(96, self.sub_font_size))
+        self.sub_margin_v = max(2, min(40, self.sub_margin_v))
+        self.sub_outline_width = max(0, min(8, self.sub_outline_width))
 
     def save(self) -> None:
         try:
