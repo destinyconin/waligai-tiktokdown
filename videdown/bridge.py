@@ -54,10 +54,13 @@ from .subtitles import (
 from .updater import check_ytdlp_update as _check_ytdlp_update
 from .updater import install_ytdlp_update as _install_ytdlp_update
 from .voice_studio import (
+    PROSODY_STYLES,
     delete_voice_profile,
+    ensure_voice_model,
     export_stem_file,
     extract_original_audio,
     get_studio_model_status,
+    get_voice_models_catalog,
     list_voice_profiles,
     prepare_voice_reference,
     rename_voice_profile,
@@ -222,6 +225,8 @@ class AppBridge:
             + [{"code": k, "label": v} for k, v in WHISPER_LANG_LABELS.items()],
             "voices": self._hydrate_voices(list_voice_profiles()),
             "studio_models": get_studio_model_status(),
+            "voice_models": get_voice_models_catalog(),
+            "prosody_styles": PROSODY_STYLES,
         }
 
     def _hydrate_voices(self, voices: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -1238,21 +1243,62 @@ class AppBridge:
             res["voices"] = self._hydrate_voices(res["voices"])
         return res
 
+    def studio_download_voice_model(self, model_id: str) -> dict[str, Any]:
+        mid = str(model_id or "").strip()
+        if not mid:
+            return {"ok": False, "error": "请选择模型"}
+
+        def worker() -> None:
+            try:
+                self.engine.log("app", f"开始下载高精度声音克隆模型：{mid}", "[声音克隆] ")
+                ensure_voice_model(
+                    mid,
+                    proxy=self.settings.proxy,
+                    on_progress=lambda pct, msg: self._push_event("studio_progress", {"percent": pct, "message": msg}),
+                )
+                self.engine.log("app", f"声音克隆模型已就绪：{mid}", "[声音克隆] ")
+                self._push_event("studio_model_downloaded", {
+                    "ok": True,
+                    "model_id": mid,
+                    "voice_models": get_voice_models_catalog(),
+                })
+            except Exception as e:
+                self.engine.log("error", f"模型下载失败：{e}", "[声音克隆] ")
+                self._push_event("studio_model_downloaded", {"ok": False, "model_id": mid, "error": str(e)})
+
+        threading.Thread(target=worker, daemon=True).start()
+        return {"ok": True, "started": True}
+
     def studio_synthesize_speech(self, payload: dict[str, Any]) -> dict[str, Any]:
-        voice_id = str((payload or {}).get("voice_id") or "")
-        text = str((payload or {}).get("text") or "").strip()
-        speed = float((payload or {}).get("speed") or 1.0)
-        offset_sec = max(0.0, float((payload or {}).get("offset_sec") or 0.0))
+        p = payload or {}
+        voice_id = str(p.get("voice_id") or "")
+        text = str(p.get("text") or "").strip()
+        model_id = str(p.get("model_id") or "zipvoice_distill_int8")
+        speed = float(p.get("speed") or 1.0)
+        num_steps = int(p["num_steps"]) if p.get("num_steps") else None
+        guidance_scale = float(p["guidance_scale"]) if p.get("guidance_scale") is not None else None
+        prosody_style = str(p.get("prosody_style") or "auto")
+        instruct_text = str(p.get("instruct_text") or "")
+        api_url = str(p.get("api_url") or "")
+        api_key = str(p.get("api_key") or "")
+        offset_sec = max(0.0, float(p.get("offset_sec") or 0.0))
         if not voice_id or not text:
             return {"ok": False, "error": "请选择保存的音色并输入要生成的文字"}
         ff = find_ffmpeg(self.settings)
 
         def worker() -> None:
-            self.engine.log("app", f"开始声音克隆合成（{len(text)} 字）...", "[声音克隆] ")
+            self.engine.log("app", f"开始声音克隆合成（模型={model_id} · {len(text)} 字）...", "[声音克隆] ")
             res = synthesize_with_voice(
                 voice_id,
                 text,
+                model_id=model_id,
                 speed=speed,
+                num_steps=num_steps,
+                guidance_scale=guidance_scale,
+                prosody_style=prosody_style,
+                instruct_text=instruct_text,
+                api_url=api_url,
+                api_key=api_key,
                 proxy=self.settings.proxy,
                 ffmpeg_bin=ff,
                 on_progress=lambda pct, msg: self._push_event("studio_progress", {"percent": pct, "message": msg}),
@@ -1276,6 +1322,7 @@ class AppBridge:
                     "ok": True,
                     "clip": clip,
                     "studio_models": get_studio_model_status(),
+                    "voice_models": get_voice_models_catalog(),
                 })
             else:
                 self.engine.log("error", res.get("error", "克隆合成失败"), "[声音克隆] ")
@@ -1285,20 +1332,35 @@ class AppBridge:
         return {"ok": True, "started": True}
 
     def studio_synthesize_subtitles(self, payload: dict[str, Any]) -> dict[str, Any]:
-        voice_id = str((payload or {}).get("voice_id") or "")
-        cues = (payload or {}).get("cues") or []
-        speed = float((payload or {}).get("speed") or 1.0)
-        auto_fit = bool((payload or {}).get("auto_fit_timing", True))
+        p = payload or {}
+        voice_id = str(p.get("voice_id") or "")
+        cues = p.get("cues") or []
+        model_id = str(p.get("model_id") or "zipvoice_distill_int8")
+        speed = float(p.get("speed") or 1.0)
+        num_steps = int(p["num_steps"]) if p.get("num_steps") else None
+        guidance_scale = float(p["guidance_scale"]) if p.get("guidance_scale") is not None else None
+        prosody_style = str(p.get("prosody_style") or "auto")
+        instruct_text = str(p.get("instruct_text") or "")
+        api_url = str(p.get("api_url") or "")
+        api_key = str(p.get("api_key") or "")
+        auto_fit = bool(p.get("auto_fit_timing", True))
         if not voice_id or not cues:
             return {"ok": False, "error": "请先选择保存的音色并确保已有字幕列表"}
         ff = find_ffmpeg(self.settings)
 
         def worker() -> None:
-            self.engine.log("app", f"开始按 {len(cues)} 条字幕时间线批量生成克隆配音...", "[声音克隆] ")
+            self.engine.log("app", f"开始按 {len(cues)} 条字幕时间线批量生成克隆配音（模型={model_id}）...", "[声音克隆] ")
             res = synthesize_subtitles_batch(
                 voice_id,
                 cues,
+                model_id=model_id,
                 speed=speed,
+                num_steps=num_steps,
+                guidance_scale=guidance_scale,
+                prosody_style=prosody_style,
+                instruct_text=instruct_text,
+                api_url=api_url,
+                api_key=api_key,
                 auto_fit_timing=auto_fit,
                 proxy=self.settings.proxy,
                 ffmpeg_bin=ff,
@@ -1308,6 +1370,7 @@ class AppBridge:
                 for clip in res["clips"]:
                     clip["url"] = self.media_server.register(clip["path"])
                 res["studio_models"] = get_studio_model_status()
+                res["voice_models"] = get_voice_models_catalog()
                 self.engine.log("app", f"批量字幕克隆配音完成（共 {len(res['clips'])} 段）", "[声音克隆] ")
             else:
                 self.engine.log("error", res.get("error", "批量克隆配音失败"), "[声音克隆] ")

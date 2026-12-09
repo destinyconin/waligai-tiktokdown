@@ -128,15 +128,24 @@
     media: null,           // { path, name, url, width, height, fps, duration, has_audio, peaks }
     cues: [],              // [{ id, start_ms, end_ms, text, styleOverride?: {...} }]
     selectedCueId: null,
+    selectedTarget: null,  // "orig_audio" | "cue" | "voice_clip" | null
+    lastPlayingCueId: null,
     globalStyle: { ...DEFAULT_STYLE },
     perCueStyleMode: false,
     fonts: [],
     translateTargets: [],
     voices: [],
+    voiceModels: [],
+    prosodyStyles: [],
     pendingRef: null,      // { wav_path, audio_url, duration, prompt_text, language, source_name }
     sep: { vocalsPath: "", vocalsUrl: "", bgmPath: "", bgmUrl: "", vocalsPeaks: [], bgmPeaks: [] },
     origAudioMode: "original", // original | bgm | vocals | mute
     origAudioVol: 1.0,
+    origAudioDetached: false,
+    origAudioRemoved: false,
+    origTrackMuted: false,
+    voiceTrackMuted: false,
+    subsHidden: false,
     voiceClips: [],        // [{ id, path, url, voice_id, voice_name, text, duration, offset_sec, speed, volume, peaks }]
     selectedClipId: null,
     zoom: 1.0,
@@ -480,6 +489,10 @@
     const video = $("ed-video");
     if (!canvas || canvas.hidden || !ed.media) return;
     const ctx = canvas.getContext("2d");
+    if (ed.subsHidden) {
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      return;
+    }
     const nowMs = Math.round((video.currentTime || 0) * 1000);
     let cue = getActiveCueAt(nowMs);
 
@@ -500,19 +513,55 @@
   // =========================================================================
   // AUDIO SYNCHRONIZATION (Original / Separated Stem + Cloned Voice Clips)
   // =========================================================================
+  function isOrigEffectivelyMuted() {
+    return ed.origAudioRemoved || ed.origTrackMuted || ed.origAudioMode === "mute" || ed.origAudioVol <= 0.001;
+  }
+
+  function setSvgVisible(el, visible) {
+    if (!el) return;
+    el.style.display = visible ? "" : "none";
+    if (visible) el.removeAttribute("hidden");
+    else el.setAttribute("hidden", "");
+  }
+
+  function syncTrackMuteButtonsUI() {
+    const oBtn = $("ed-btn-mute-orig");
+    if (oBtn) {
+      const m = ed.origTrackMuted || ed.origAudioRemoved;
+      oBtn.classList.toggle("muted", m);
+      setSvgVisible(oBtn.querySelector(".spk-on"), !m);
+      setSvgVisible(oBtn.querySelector(".spk-off"), m);
+    }
+    const vBtn = $("ed-btn-mute-voice");
+    if (vBtn) {
+      vBtn.classList.toggle("muted", ed.voiceTrackMuted);
+      setSvgVisible(vBtn.querySelector(".spk-on"), !ed.voiceTrackMuted);
+      setSvgVisible(vBtn.querySelector(".spk-off"), ed.voiceTrackMuted);
+    }
+    const sBtn = $("ed-btn-hide-subs");
+    if (sBtn) {
+      sBtn.classList.toggle("muted", ed.subsHidden);
+      setSvgVisible(sBtn.querySelector(".eye-on"), !ed.subsHidden);
+      setSvgVisible(sBtn.querySelector(".eye-off"), ed.subsHidden);
+    }
+  }
+
   function syncStemAudioSource() {
     const video = $("ed-video");
     const stemEl = $("ed-stem-audio");
     if (!video || !stemEl) return;
+    syncTrackMuteButtonsUI();
 
+    if (isOrigEffectivelyMuted()) {
+      video.muted = true;
+      stemEl.pause();
+      return;
+    }
     if (ed.origAudioMode === "original") {
-      video.muted = ed.origAudioVol <= 0.001;
+      video.muted = false;
       video.volume = Math.min(1, Math.max(0, ed.origAudioVol));
       stemEl.pause();
       stemEl.removeAttribute("src");
-    } else if (ed.origAudioMode === "mute") {
-      video.muted = true;
-      stemEl.pause();
     } else if (ed.origAudioMode === "bgm" && ed.sep.bgmUrl) {
       video.muted = true;
       if (stemEl.src !== ed.sep.bgmUrl) stemEl.src = ed.sep.bgmUrl;
@@ -530,18 +579,22 @@
     const t = video.currentTime || 0;
     const playing = !video.paused && !video.ended;
 
-    // 1) Sync separated stem audio if active
+    // 1) Sync separated stem audio if active and not muted/deleted
     const stemEl = $("ed-stem-audio");
     if (stemEl && (ed.origAudioMode === "bgm" || ed.origAudioMode === "vocals") && stemEl.src) {
-      stemEl.volume = Math.min(1, Math.max(0, ed.origAudioVol));
-      if (forceSeek || Math.abs((stemEl.currentTime || 0) - t) > 0.18) {
-        try { stemEl.currentTime = t; } catch {}
+      if (isOrigEffectivelyMuted()) {
+        if (!stemEl.paused) stemEl.pause();
+      } else {
+        stemEl.volume = Math.min(1, Math.max(0, ed.origAudioVol));
+        if (forceSeek || Math.abs((stemEl.currentTime || 0) - t) > 0.18) {
+          try { stemEl.currentTime = t; } catch {}
+        }
+        if (playing && stemEl.paused) stemEl.play().catch(() => {});
+        else if (!playing && !stemEl.paused) stemEl.pause();
       }
-      if (playing && stemEl.paused) stemEl.play().catch(() => {});
-      else if (!playing && !stemEl.paused) stemEl.pause();
     }
 
-    // 2) Sync Track 3 cloned voice clips
+    // 2) Sync Track 4 cloned voice clips (respect track speaker mute button!)
     const activeIds = new Set(ed.voiceClips.map((c) => c.id));
     for (const [cid, el] of ed.audioPool.entries()) {
       if (!activeIds.has(cid)) {
@@ -561,7 +614,7 @@
       const effDur = (clip.duration || 0) / spd;
       const start = Number(clip.offset_sec) || 0;
       const end = start + effDur;
-      const inRange = playing && t >= start && t < end - 0.03;
+      const inRange = playing && !ed.voiceTrackMuted && t >= start && t < end - 0.03;
 
       if (inRange) {
         el.playbackRate = spd;
@@ -610,6 +663,28 @@
     }
   }
 
+  function scrollCueCardIntoView(cueId, center = false, smooth = true) {
+    if (!cueId) return;
+    const list = $("ed-cue-list");
+    const pane = $("etab-cues");
+    if (!list || !pane || !pane.classList.contains("active")) return;
+    const card = list.querySelector(`.ed-cue-card[data-cue-id="${cueId}"]`);
+    if (!card) return;
+    const listRect = list.getBoundingClientRect();
+    const cardRect = card.getBoundingClientRect();
+    if (listRect.height <= 0) return;
+    const relTop = cardRect.top - listRect.top + list.scrollTop;
+    const relBottom = relTop + cardRect.height;
+    const viewTop = list.scrollTop;
+    const viewBottom = viewTop + list.clientHeight;
+    if (center || relTop < viewTop + 12 || relBottom > viewBottom - 12) {
+      const targetTop = Math.max(0, relTop - (list.clientHeight - cardRect.height) / 2);
+      const bigJump = Math.abs(targetTop - list.scrollTop) > list.clientHeight * 1.2;
+      const useSmooth = smooth && !center && !bigJump;
+      list.scrollTo({ top: targetTop, behavior: useSmooth ? "smooth" : "auto" });
+    }
+  }
+
   function highlightPlayingCueCard() {
     const video = $("ed-video");
     if (!video) return;
@@ -619,10 +694,19 @@
     document.querySelectorAll(".ed-cue-card").forEach((el) => {
       el.classList.toggle("playing", Number(el.dataset.cueId) === aid);
     });
+    if (aid && aid !== ed.lastPlayingCueId) {
+      ed.lastPlayingCueId = aid;
+      // Auto-scroll right-hand cue list unless user is actively typing inside a cue textarea
+      const focused = document.activeElement;
+      const typingInCue = focused && focused.classList && focused.classList.contains("ed-cue-text");
+      if (!typingInCue) {
+        scrollCueCardIntoView(aid, false);
+      }
+    }
   }
 
   // =========================================================================
-  // 3-TRACK VISUAL TIMELINE RENDERING & DRAG INTERACTION
+  // 4-TRACK VISUAL TIMELINE RENDERING & DRAG INTERACTION
   // =========================================================================
   function getTimelinePxWidth() {
     const scroller = $("ed-tl-scroll");
@@ -634,9 +718,10 @@
   function renderTimeline() {
     const canvas = $("ed-tl-canvas");
     const ruler = $("ed-tl-ruler");
+    const vidTrack = $("ed-tl-track-video");
+    const origTrack = $("ed-tl-track-orig");
     const subTrack = $("ed-tl-track-subs");
     const voiceTrack = $("ed-tl-track-voice");
-    const origWave = $("ed-orig-wave");
     if (!canvas) return;
 
     const dur = (ed.media && ed.media.duration) || 30;
@@ -652,52 +737,119 @@
     }
     ruler.innerHTML = rHtml;
 
-    // Track 1: Original / Separated Audio Waveform
+    // Track 1: Video Track (视频轨)
+    if (ed.media) {
+      const vidAudioState = ed.origAudioRemoved ? "仅画面（已删原音）" : ed.origAudioDetached ? "仅画面（音频已分离）" : "画面 + 原音";
+      $("ed-tl-vid-tag").textContent = ed.origAudioDetached || ed.origAudioRemoved ? "仅画面" : "含原音";
+      vidTrack.innerHTML = `
+        <div class="ed-tl-block video-blk" style="left:0%;width:100%" title="${esc(ed.media.name)}">
+          <span>🎬 ${esc(ed.media.name)}</span>
+          <span style="opacity:0.75;font-size:9.5px;">${vidAudioState} · ${fmtTc(ed.media.duration)}</span>
+        </div>`;
+    } else {
+      $("ed-tl-vid-tag").textContent = "画面";
+      vidTrack.innerHTML = `<div class="ed-tl-hint-empty"><span>添加视频后显示视频轨</span></div>`;
+    }
+
+    // Track 2: Original Video Audio Track (原音轨 — detached via 「分离原音频」, selectable & Del-deletable!)
     const peaks =
       ed.origAudioMode === "bgm" && ed.sep.bgmPeaks.length
         ? ed.sep.bgmPeaks
         : ed.origAudioMode === "vocals" && ed.sep.vocalsPeaks.length
           ? ed.sep.vocalsPeaks
           : (ed.media && ed.media.peaks) || [];
-    origWave.classList.toggle("muted", ed.origAudioMode === "mute" || ed.origAudioVol <= 0.01);
-    origWave.innerHTML = peaks.length
-      ? peaks.map((p) => `<div class="ed-wave-bar" style="height:${Math.round(p * 100)}%"></div>`).join("")
-      : "";
     const modeLbl = { original: "原声", bgm: "仅伴奏", vocals: "仅人声", mute: "静音" };
-    $("ed-tl-orig-tag").textContent = modeLbl[ed.origAudioMode] || "原声";
 
-    // Track 2: Subtitle Blocks
+    if (!ed.media) {
+      $("ed-tl-orig-tag").textContent = "空闲";
+      origTrack.innerHTML = "";
+    } else if (ed.origAudioRemoved) {
+      $("ed-tl-orig-tag").textContent = "已删除";
+      origTrack.innerHTML = `
+        <div class="ed-tl-hint-empty">
+          <span>原视频音频已删除（当前仅留画面）</span>
+          <button type="button" class="ed-tl-restore-btn" id="ed-btn-restore-orig">恢复原音</button>
+        </div>`;
+      const rbtn = $("ed-btn-restore-orig");
+      if (rbtn) {
+        rbtn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          ed.origAudioRemoved = false;
+          ed.origAudioDetached = true;
+          ed.origTrackMuted = false;
+          syncStemAudioSource();
+          syncAudioTracksToVideo(true);
+          renderTimeline();
+          toast("已恢复原视频音频到原音轨");
+        });
+      }
+    } else if (!ed.origAudioDetached) {
+      $("ed-tl-orig-tag").textContent = ed.origTrackMuted ? "静音" : "附着";
+      const waveBars = peaks.map((p) => `<div class="ed-wave-bar" style="height:${Math.round(p * 100)}%"></div>`).join("");
+      origTrack.innerHTML = `
+        <div class="ed-tl-hint-empty" style="border-style:dotted;">
+          <div class="ed-wave-wrap${ed.origTrackMuted ? " muted" : ""}" style="opacity:0.4;">${waveBars}</div>
+          <span style="position:relative;z-index:2;">原音附着于视频 · 点上方「分离原音频」可拆出独立原音轨并按 Del 删除</span>
+        </div>`;
+    } else {
+      const selOrig = ed.selectedTarget === "orig_audio" ? " selected" : "";
+      const mutedCls = isOrigEffectivelyMuted() ? " muted" : "";
+      $("ed-tl-orig-tag").textContent = ed.origTrackMuted ? "静音" : (modeLbl[ed.origAudioMode] || "已分离");
+      const waveBars = peaks.map((p) => `<div class="ed-wave-bar" style="height:${Math.round(p * 100)}%"></div>`).join("");
+      origTrack.innerHTML = `
+        <div class="ed-tl-block orig-blk${selOrig}${mutedCls}" id="ed-orig-audio-block" style="left:0%;width:100%" title="点击选中原音轨，按键盘 Del 键可删除音频仅留画面">
+          <div class="ed-wave-wrap${mutedCls}">${waveBars}</div>
+          <span class="ed-orig-blk-label">🎵 原视频音频（${modeLbl[ed.origAudioMode] || "原声"} · 选中按 Del 可删除）</span>
+        </div>`;
+      const blk = $("ed-orig-audio-block");
+      if (blk) {
+        blk.addEventListener("mousedown", (e) => {
+          e.stopPropagation();
+          if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
+          ed.selectedTarget = "orig_audio";
+          renderTimeline();
+        });
+      }
+    }
+
+    // Track 3: Subtitle Blocks
     $("ed-tl-sub-count").textContent = `${ed.cues.length} 条`;
     subTrack.innerHTML = ed.cues
       .map((c) => {
         const left = ((c.start_ms / 1000) / dur) * 100;
         const width = Math.max(0.8, (((c.end_ms - c.start_ms) / 1000) / dur) * 100);
-        const sel = c.id === ed.selectedCueId ? " selected" : "";
-        return `<div class="ed-tl-block sub-blk${sel}" data-tl-cue="${c.id}" style="left:${left}%;width:${width}%" title="${esc(c.text)}">${esc(c.text)}</div>`;
+        const sel = c.id === ed.selectedCueId && ed.selectedTarget !== "orig_audio" && ed.selectedTarget !== "voice_clip" ? " selected" : "";
+        return `<div class="ed-tl-block sub-blk${sel}" data-tl-cue="${c.id}" style="left:${left}%;width:${width}%" title="${esc(c.text)}（选中按 Del 可删除）">${esc(c.text)}</div>`;
       })
       .join("");
 
-    // Track 3: Cloned Voice Clips (draggable horizontally for audio-video alignment!)
+    // Track 4: Cloned Voice Clips (draggable horizontally for audio-video alignment!)
     $("ed-tl-voice-count").textContent = `${ed.voiceClips.length} 段`;
+    const vMutedCls = ed.voiceTrackMuted ? " muted" : "";
     voiceTrack.innerHTML = ed.voiceClips
       .map((c) => {
         const spd = Math.max(0.5, Number(c.speed) || 1.0);
         const effDur = (c.duration || 1) / spd;
         const left = ((c.offset_sec || 0) / dur) * 100;
         const width = Math.max(1.2, (effDur / dur) * 100);
-        const sel = c.id === ed.selectedClipId ? " selected" : "";
-        return `<div class="ed-tl-block voice-blk${sel}" data-tl-clip="${esc(c.id)}" style="left:${left}%;width:${width}%" title="拖拽对齐 · ${esc(c.voice_name)}：${esc(c.text)}">🎙 ${esc(c.text)}</div>`;
+        const sel = c.id === ed.selectedClipId && ed.selectedTarget === "voice_clip" ? " selected" : "";
+        return `<div class="ed-tl-block voice-blk${sel}${vMutedCls}" data-tl-clip="${esc(c.id)}" style="left:${left}%;width:${width}%" title="拖拽对齐 / 按 Del 删除 · ${esc(c.voice_name)}：${esc(c.text)}">🎙 ${esc(c.text)}</div>`;
       })
       .join("");
 
-    // Bind drag for Subtitle blocks
+    // Bind drag & click for Subtitle blocks (auto-scrolls right cue list & enables Del!)
     subTrack.querySelectorAll("[data-tl-cue]").forEach((blk) => {
       blk.addEventListener("mousedown", (e) => {
         e.stopPropagation();
+        if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
         const cid = Number(blk.dataset.tlCue);
         const cue = ed.cues.find((x) => x.id === cid);
         if (!cue) return;
-        selectCue(cid, true);
+        ed.selectedTarget = "cue";
+        // If user is on Voice tab, switch to Subtitle Cues tab so clicking timeline jumps straight to the text!
+        const activeRTab = document.querySelector(".ed-rtab.active")?.dataset.etab;
+        if (activeRTab === "voice") switchRightTab("cues");
+        selectCue(cid, true, true);
 
         const startX = e.clientX;
         const origS = cue.start_ms;
@@ -705,9 +857,12 @@
         const span = origE - origS;
         const durMs = Math.round(dur * 1000);
         const pxTotal = canvas.clientWidth || 1;
+        let moved = false;
 
         const onMove = (ev) => {
           const dx = ev.clientX - startX;
+          if (Math.abs(dx) > 3) moved = true;
+          if (!moved) return;
           const deltaMs = Math.round((dx / pxTotal) * durMs);
           cue.start_ms = Math.max(0, Math.min(durMs - 200, origS + deltaMs));
           cue.end_ms = Math.min(durMs, cue.start_ms + span);
@@ -717,21 +872,25 @@
         const onUp = () => {
           window.removeEventListener("mousemove", onMove);
           window.removeEventListener("mouseup", onUp);
-          renderCueList();
-          renderTimeline();
+          if (moved) {
+            renderCueList();
+            renderTimeline();
+          }
         };
         window.addEventListener("mousemove", onMove);
         window.addEventListener("mouseup", onUp);
       });
     });
 
-    // Bind drag for Voice Clips (real-time audio-video alignment!)
+    // Bind drag & click for Voice Clips
     voiceTrack.querySelectorAll("[data-tl-clip]").forEach((blk) => {
       blk.addEventListener("mousedown", (e) => {
         e.stopPropagation();
+        if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
         const cid = blk.dataset.tlClip;
         const clip = ed.voiceClips.find((x) => x.id === cid);
         if (!clip) return;
+        ed.selectedTarget = "voice_clip";
         selectVoiceClip(cid);
 
         const startX = e.clientX;
@@ -756,6 +915,7 @@
       });
     });
 
+    syncTrackMuteButtonsUI();
     updatePlayheadUI();
   }
 
@@ -768,14 +928,25 @@
     video.currentTime = frac * (ed.media.duration || 0);
     updatePlayheadUI();
     renderPreviewOverlay();
+    highlightPlayingCueCard();
     syncAudioTracksToVideo(true);
+  }
+
+  function switchRightTab(tab) {
+    document.querySelectorAll(".ed-rtab").forEach((b) => b.classList.toggle("active", b.dataset.etab === tab));
+    document.querySelectorAll(".etab-pane").forEach((p) => p.classList.toggle("active", p.id === `etab-${tab}`));
+    if (tab === "cues") {
+      setTimeout(() => scrollCueCardIntoView(ed.selectedCueId || ed.lastPlayingCueId, true), 20);
+    }
+    renderPreviewOverlay();
   }
 
   // =========================================================================
   // TAB 1: SUBTITLE CUES LIST
   // =========================================================================
-  function selectCue(cueId, seekVideo = false) {
+  function selectCue(cueId, seekVideo = false, scrollList = true) {
     ed.selectedCueId = cueId;
+    ed.selectedTarget = "cue";
     const cue = ed.cues.find((c) => c.id === cueId);
     if (cue && seekVideo && ed.media) {
       const v = $("ed-video");
@@ -789,8 +960,44 @@
     document.querySelectorAll("[data-tl-cue]").forEach((el) => {
       el.classList.toggle("selected", Number(el.dataset.tlCue) === cueId);
     });
+    const origBlk = $("ed-orig-audio-block");
+    if (origBlk) origBlk.classList.remove("selected");
+    document.querySelectorAll("[data-tl-clip]").forEach((el) => el.classList.remove("selected"));
+    if (scrollList) scrollCueCardIntoView(cueId, true);
     if (ed.perCueStyleMode) syncStyleControlsToUI();
     renderPreviewOverlay();
+  }
+
+  function deleteSelectedCue() {
+    if (!ed.selectedCueId) return false;
+    const idx = ed.cues.findIndex((x) => x.id === ed.selectedCueId);
+    if (idx < 0) return false;
+    ed.cues.splice(idx, 1);
+    const next = ed.cues[idx] || ed.cues[idx - 1] || null;
+    ed.selectedCueId = next ? next.id : null;
+    if (!next) ed.selectedTarget = null;
+    renderCueList();
+    renderTimeline();
+    renderPreviewOverlay();
+    if (next) scrollCueCardIntoView(next.id, false);
+    return true;
+  }
+
+  function deleteSelectedVoiceClip() {
+    if (!ed.selectedClipId) return false;
+    const idx = ed.voiceClips.findIndex((c) => c.id === ed.selectedClipId);
+    if (idx < 0) return false;
+    const removed = ed.voiceClips.splice(idx, 1)[0];
+    const el = ed.audioPool.get(removed.id);
+    if (el) { el.pause(); ed.audioPool.delete(removed.id); }
+    const next = ed.voiceClips[idx] || ed.voiceClips[idx - 1] || null;
+    ed.selectedClipId = next ? next.id : null;
+    if (!next) ed.selectedTarget = null;
+    renderVoiceClipsList();
+    syncSelectedClipInspector();
+    renderTimeline();
+    syncAudioTracksToVideo(true);
+    return true;
   }
 
   function renderCueList() {
@@ -1059,10 +1266,75 @@
     ed.refAudioEl.play().catch(() => {});
   }
 
+  function renderVoiceModelsUI() {
+    const sel = $("ed-tts-model-sel");
+    if (!sel || !ed.voiceModels.length) return;
+    const prev = sel.value;
+    sel.innerHTML = ed.voiceModels
+      .map((m) => {
+        const tag = m.kind.startsWith("api_") ? " [开源API]" : m.ready ? " [已就绪]" : ` [需下载 ${m.size_mb}MB]`;
+        return `<option value="${esc(m.id)}">${esc(m.label)}${tag}</option>`;
+      })
+      .join("");
+    if (prev && ed.voiceModels.some((m) => m.id === prev)) {
+      sel.value = prev;
+    } else {
+      // Prefer ZipVoice Base FP32 if already cached, else keep cached INT8 ready immediately
+      const base = ed.voiceModels.find((m) => m.id === "zipvoice_base" && m.ready);
+      const fp32 = ed.voiceModels.find((m) => m.id === "zipvoice_distill_fp32" && m.ready);
+      sel.value = (base && base.id) || (fp32 && fp32.id) || "zipvoice_distill_int8";
+    }
+    syncVoiceModelDetails();
+  }
+
+  function syncVoiceModelDetails() {
+    const sel = $("ed-tts-model-sel");
+    if (!sel) return;
+    const m = ed.voiceModels.find((x) => x.id === sel.value) || ed.voiceModels[0];
+    if (!m) return;
+    const isApi = m.kind.startsWith("api_");
+    $("ed-tts-model-desc").textContent = m.desc || "";
+    $("ed-local-tts-tune").hidden = isApi;
+    $("ed-api-opts-box").hidden = !isApi;
+    const dlBtn = $("ed-btn-dl-voice-model");
+    if (dlBtn) {
+      dlBtn.hidden = isApi || !!m.ready;
+      dlBtn.textContent = `预下载模型 (${m.size_mb}MB)`;
+    }
+    if (isApi) {
+      const urlInp = $("ed-tts-api-url");
+      if (urlInp && !urlInp.dataset.userEdited) urlInp.value = m.default_url || "";
+      else if (urlInp && !urlInp.value) urlInp.value = m.default_url || "";
+    } else {
+      $("ed-tts-steps").value = m.default_steps || 8;
+      $("lbl-tts-steps").textContent = m.default_steps || 8;
+      $("ed-tts-cfg").value = m.default_guidance ?? 1.0;
+      $("lbl-tts-cfg").textContent = Number(m.default_guidance ?? 1.0).toFixed(2);
+    }
+  }
+
+  function collectTtsParams() {
+    const mid = $("ed-tts-model-sel").value || "zipvoice_distill_int8";
+    return {
+      model_id: mid,
+      speed: Number($("ed-tts-speed").value) || 1.0,
+      num_steps: Number($("ed-tts-steps").value) || 8,
+      guidance_scale: Number($("ed-tts-cfg").value) || 1.0,
+      prosody_style: $("ed-tts-prosody").value || "auto",
+      instruct_text: ($("ed-tts-instruct").value || "").trim(),
+      api_url: ($("ed-tts-api-url").value || "").trim(),
+      api_key: ($("ed-tts-api-key").value || "").trim(),
+    };
+  }
+
   function selectVoiceClip(clipId) {
     ed.selectedClipId = clipId;
+    ed.selectedTarget = "voice_clip";
     renderVoiceClipsList();
     syncSelectedClipInspector();
+    const origBlk = $("ed-orig-audio-block");
+    if (origBlk) origBlk.classList.remove("selected");
+    document.querySelectorAll("[data-tl-cue]").forEach((el) => el.classList.remove("selected"));
     document.querySelectorAll("[data-tl-clip]").forEach((el) => {
       el.classList.toggle("selected", el.dataset.tlClip === clipId);
     });
@@ -1138,6 +1410,13 @@
     ed.sep = { vocalsPath: "", vocalsUrl: "", bgmPath: "", bgmUrl: "", vocalsPeaks: [], bgmPeaks: [] };
     ed.origAudioMode = "original";
     ed.origAudioVol = 1.0;
+    ed.origAudioDetached = false;
+    ed.origAudioRemoved = false;
+    ed.origTrackMuted = false;
+    ed.voiceTrackMuted = false;
+    ed.subsHidden = false;
+    ed.selectedTarget = null;
+    ed.lastPlayingCueId = null;
     ed.voiceClips = [];
     ed.selectedClipId = null;
     $("ed-sep-stems").hidden = true;
@@ -1223,12 +1502,33 @@
 
     // Right inspector tabs
     document.querySelectorAll(".ed-rtab").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const tab = btn.dataset.etab;
-        document.querySelectorAll(".ed-rtab").forEach((b) => b.classList.toggle("active", b.dataset.etab === tab));
-        document.querySelectorAll(".etab-pane").forEach((p) => p.classList.toggle("active", p.id === `etab-${tab}`));
-        renderPreviewOverlay();
-      });
+      btn.addEventListener("click", () => switchRightTab(btn.dataset.etab));
+    });
+
+    // Track Speaker Mute & Subtitle Eye toggles
+    $("ed-btn-mute-orig").addEventListener("click", () => {
+      if (ed.origAudioRemoved) {
+        toast("原音轨已被删除（可点击轨道上的「恢复原音」）");
+        return;
+      }
+      ed.origTrackMuted = !ed.origTrackMuted;
+      syncStemAudioSource();
+      syncAudioTracksToVideo(false);
+      renderTimeline();
+      toast(ed.origTrackMuted ? "已关闭原音轨声音" : "已开启原音轨声音");
+    });
+    $("ed-btn-mute-voice").addEventListener("click", () => {
+      ed.voiceTrackMuted = !ed.voiceTrackMuted;
+      syncTrackMuteButtonsUI();
+      syncAudioTracksToVideo(true);
+      renderTimeline();
+      toast(ed.voiceTrackMuted ? "已关闭配音轨声音" : "已开启配音轨声音");
+    });
+    $("ed-btn-hide-subs").addEventListener("click", () => {
+      ed.subsHidden = !ed.subsHidden;
+      syncTrackMuteButtonsUI();
+      renderPreviewOverlay();
+      toast(ed.subsHidden ? "已隐藏字幕显示" : "已显示字幕");
     });
 
     // Add Media modal triggers
@@ -1279,25 +1579,29 @@
       updatePlayheadUI();
     });
     video.addEventListener("play", () => {
-      $("ed-icon-play").hidden = true;
-      $("ed-icon-pause").hidden = false;
+      setSvgVisible($("ed-icon-play"), false);
+      setSvgVisible($("ed-icon-pause"), true);
       syncAudioTracksToVideo(true);
       startPreviewLoop();
     });
     video.addEventListener("pause", () => {
-      $("ed-icon-play").hidden = false;
-      $("ed-icon-pause").hidden = true;
+      setSvgVisible($("ed-icon-play"), true);
+      setSvgVisible($("ed-icon-pause"), false);
       syncAudioTracksToVideo(false);
       renderPreviewOverlay();
     });
     video.addEventListener("ended", () => {
-      $("ed-icon-play").hidden = false;
-      $("ed-icon-pause").hidden = true;
+      setSvgVisible($("ed-icon-play"), true);
+      setSvgVisible($("ed-icon-pause"), false);
       syncAudioTracksToVideo(false);
+    });
+    video.addEventListener("timeupdate", () => {
+      highlightPlayingCueCard();
     });
     video.addEventListener("seeked", () => {
       updatePlayheadUI();
       renderPreviewOverlay();
+      highlightPlayingCueCard();
       syncAudioTracksToVideo(true);
     });
 
@@ -1587,19 +1891,31 @@
     });
 
     // --- Wire Audio Separation ---
+    // Top toolbar 「分离原音频」 detaches original video audio onto the bottom-left 原音轨 (NOT saving to disk!)
+    $("ed-btn-quick-extract").addEventListener("click", () => {
+      if (!ed.media) { toast("请先添加视频素材"); return; }
+      if (!ed.media.has_audio) { toast("该视频本身不含音轨"); return; }
+      ed.origAudioDetached = true;
+      ed.origAudioRemoved = false;
+      ed.selectedTarget = "orig_audio";
+      if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
+      syncStemAudioSource();
+      renderTimeline();
+      toast("已将原视频音频分离至下方原音轨（选中后按 Del 键可删除音频仅保留画面）");
+    });
+
     const doExtractOrig = async (fmt) => {
       if (!api() || !ed.media) { toast("请先添加视频素材"); return; }
-      setFooter({ text: `正在分离原视频音频 (${fmt.toUpperCase()})...`, percent: 40, busy: true });
+      setFooter({ text: `正在导出原视频音频 (${fmt.toUpperCase()})...`, percent: 40, busy: true });
       const r = await api().studio_extract_audio(ed.media.path, fmt);
       setIdleFooter();
       if (r && r.ok) {
         toast(`原视频音频已导出 (${fmt.toUpperCase()})`);
         api().reveal_file(r.output_path, "");
       } else {
-        toast((r && r.error) || "分离音频失败");
+        toast((r && r.error) || "导出音频失败");
       }
     };
-    $("ed-btn-quick-extract").addEventListener("click", () => doExtractOrig("mp3"));
     $("ed-btn-sep-mp3").addEventListener("click", () => doExtractOrig("mp3"));
     $("ed-btn-sep-wav").addEventListener("click", () => doExtractOrig("wav"));
 
@@ -1686,6 +2002,28 @@
       }
     });
 
+    // --- Wire High-Precision Voice Models & Prosody Controls ---
+    $("ed-tts-model-sel").addEventListener("change", () => {
+      const urlInp = $("ed-tts-api-url");
+      if (urlInp) {
+        const m = ed.voiceModels.find((x) => x.id === $("ed-tts-model-sel").value);
+        if (m && m.default_url) urlInp.value = m.default_url;
+      }
+      syncVoiceModelDetails();
+    });
+    $("ed-tts-steps").addEventListener("input", (e) => { $("lbl-tts-steps").textContent = e.target.value; });
+    $("ed-tts-cfg").addEventListener("input", (e) => { $("lbl-tts-cfg").textContent = Number(e.target.value).toFixed(2); });
+    $("ed-btn-dl-voice-model").addEventListener("click", async () => {
+      if (!api()) return;
+      const mid = $("ed-tts-model-sel").value;
+      const btn = $("ed-btn-dl-voice-model");
+      btn.disabled = true;
+      btn.textContent = "下载中...";
+      const r = await api().studio_download_voice_model(mid);
+      if (r && r.ok) toast("开始下载高精度声音克隆模型（支持断点续传），进度见底部状态栏...");
+      else { btn.disabled = false; syncVoiceModelDetails(); toast((r && r.error) || "下载失败"); }
+    });
+
     // --- Wire Speech Synthesis & Audio-Video Alignment ---
     $("ed-tts-voice-sel").addEventListener("change", renderVoiceLibrary);
     $("ed-tts-speed").addEventListener("input", (e) => {
@@ -1705,10 +2043,10 @@
       const r = await api().studio_synthesize_speech({
         voice_id: vid,
         text: txt,
-        speed: Number($("ed-tts-speed").value) || 1.0,
         offset_sec: off,
+        ...collectTtsParams(),
       });
-      if (r && r.ok) toast("正在用克隆音色生成音频，请看底部进度...");
+      if (r && r.ok) toast("正在用所选精度模型生成克隆配音，请看底部进度...");
       else toast((r && r.error) || "生成失败");
     });
     $("ed-btn-gen-batch-tts").addEventListener("click", async () => {
@@ -1719,8 +2057,8 @@
       const r = await api().studio_synthesize_subtitles({
         voice_id: vid,
         cues: ed.cues,
-        speed: Number($("ed-tts-speed").value) || 1.0,
         auto_fit_timing: true,
+        ...collectTtsParams(),
       });
       if (r && r.ok) toast("正在按字幕时间线批量生成克隆配音...");
       else toast((r && r.error) || "启动批量配音失败");
@@ -1780,35 +2118,41 @@
         await new Promise((r) => setTimeout(r, 30));
 
         const overlays = [];
-        for (const c of ed.cues) {
-          if (!c.text || !c.text.trim()) continue;
-          const png_b64 = renderCueToExportPng(c);
-          if (png_b64) {
-            overlays.push({ start_ms: c.start_ms, end_ms: c.end_ms, png_b64 });
+        if (!ed.subsHidden) {
+          for (const c of ed.cues) {
+            if (!c.text || !c.text.trim()) continue;
+            const png_b64 = renderCueToExportPng(c);
+            if (png_b64) {
+              overlays.push({ start_ms: c.start_ms, end_ms: c.end_ms, png_b64 });
+            }
           }
         }
 
+        const effectiveOrigMode = isOrigEffectivelyMuted() ? "mute" : ed.origAudioMode;
         const origPath =
-          ed.origAudioMode === "bgm"
+          effectiveOrigMode === "bgm"
             ? ed.sep.bgmPath
-            : ed.origAudioMode === "vocals"
+            : effectiveOrigMode === "vocals"
               ? ed.sep.vocalsPath
               : "";
+        const exportVoiceClips = ed.voiceTrackMuted
+          ? []
+          : ed.voiceClips.map((c) => ({
+              path: c.path,
+              offset_sec: c.offset_sec,
+              speed: c.speed,
+              volume: c.volume,
+            }));
 
         const r = await api().studio_export_video({
           video_path: ed.media.path,
           subtitle_overlays: overlays,
-          cues: ed.cues,
-          export_srt: true,
-          orig_audio_mode: ed.origAudioMode,
+          cues: ed.subsHidden ? [] : ed.cues,
+          export_srt: !ed.subsHidden,
+          orig_audio_mode: effectiveOrigMode,
           orig_audio_path: origPath,
           orig_audio_volume: ed.origAudioVol,
-          voice_clips: ed.voiceClips.map((c) => ({
-            path: c.path,
-            offset_sec: c.offset_sec,
-            speed: c.speed,
-            volume: c.volume,
-          })),
+          voice_clips: exportVoiceClips,
         });
         if (!r || !r.ok) {
           btn.disabled = false;
@@ -1822,16 +2166,41 @@
       }
     });
 
-    // Spacebar play/pause when inside editor view (not typing in input/textarea)
+    // Keyboard shortcuts when inside editor view (not typing in input/textarea)
     document.addEventListener("keydown", (e) => {
-      if (e.code !== "Space") return;
       if (!$("view-editor").classList.contains("active")) return;
       const tag = (document.activeElement && document.activeElement.tagName || "").toUpperCase();
       if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
-      if (!ed.media) return;
-      e.preventDefault();
-      if (video.paused) video.play().catch(() => {});
-      else video.pause();
+
+      if (e.code === "Space") {
+        if (!ed.media) return;
+        e.preventDefault();
+        if (video.paused) video.play().catch(() => {});
+        else video.pause();
+        return;
+      }
+
+      if (e.key === "Delete" || e.key === "Backspace") {
+        if (ed.selectedTarget === "orig_audio" && ed.origAudioDetached && !ed.origAudioRemoved) {
+          e.preventDefault();
+          ed.origAudioRemoved = true;
+          ed.selectedTarget = null;
+          syncStemAudioSource();
+          syncAudioTracksToVideo(true);
+          renderTimeline();
+          toast("已删除原音轨，仅保留视频画面（可在原音轨点击恢复）");
+        } else if (ed.selectedTarget === "cue" || (ed.selectedTarget === null && ed.selectedCueId)) {
+          if (deleteSelectedCue()) {
+            e.preventDefault();
+            toast("已删除选中的字幕片段");
+          }
+        } else if (ed.selectedTarget === "voice_clip") {
+          if (deleteSelectedVoiceClip()) {
+            e.preventDefault();
+            toast("已删除选中的配音片段");
+          }
+        }
+      }
     });
 
     syncStyleControlsToUI();
@@ -1846,6 +2215,8 @@
       ed.fonts = data.subtitle_fonts || [];
       ed.translateTargets = data.translate_targets || [];
       ed.voices = data.voices || [];
+      ed.voiceModels = data.voice_models || [];
+      ed.prosodyStyles = data.prosody_styles || [];
 
       if (ed.fonts.length) {
         $("st-font").innerHTML = ed.fonts.map((f) => `<option value="${esc(f.id)}">${esc(f.label)}</option>`).join("");
@@ -1856,6 +2227,10 @@
       if (data.whisper_langs && data.whisper_langs.length) {
         $("ed-lang-select").innerHTML = data.whisper_langs.map((l) => `<option value="${esc(l.code)}">${esc(l.label)}</option>`).join("");
       }
+      if (ed.prosodyStyles.length) {
+        $("ed-tts-prosody").innerHTML = ed.prosodyStyles.map((p) => `<option value="${esc(p.id)}">${esc(p.label)}</option>`).join("");
+      }
+      renderVoiceModelsUI();
       syncStyleControlsToUI();
       renderVoiceLibrary();
       renderTimeline();
@@ -1960,8 +2335,26 @@
         }
         return true;
       }
+      if (name === "studio_model_downloaded") {
+        setIdleFooter();
+        const dlBtn = $("ed-btn-dl-voice-model");
+        if (dlBtn) dlBtn.disabled = false;
+        if (payload && payload.ok) {
+          if (payload.voice_models) ed.voiceModels = payload.voice_models;
+          renderVoiceModelsUI();
+          toast("高精度声音克隆模型已下载就绪，现在可直接合成！");
+        } else {
+          syncVoiceModelDetails();
+          toast((payload && payload.error) || "模型下载失败");
+        }
+        return true;
+      }
       if (name === "studio_tts_done") {
         setIdleFooter();
+        if (payload && payload.voice_models) {
+          ed.voiceModels = payload.voice_models;
+          renderVoiceModelsUI();
+        }
         if (payload && payload.ok && payload.clip) {
           ed.voiceClips.push(payload.clip);
           selectVoiceClip(payload.clip.id);
@@ -1974,9 +2367,14 @@
       }
       if (name === "studio_tts_batch_done") {
         setIdleFooter();
+        if (payload && payload.voice_models) {
+          ed.voiceModels = payload.voice_models;
+          renderVoiceModelsUI();
+        }
         if (payload && payload.ok && payload.clips) {
           ed.voiceClips = payload.clips;
           ed.selectedClipId = ed.voiceClips[0] ? ed.voiceClips[0].id : null;
+          ed.selectedTarget = ed.selectedClipId ? "voice_clip" : null;
           renderVoiceClipsList();
           syncSelectedClipInspector();
           renderTimeline();

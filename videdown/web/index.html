@@ -20,7 +20,7 @@
         </div>
         <div class="brand-text">
           <span class="brand-name">TIKTOK DOWN</span>
-          <div class="twin-badge" title="TikTok Down v1.0.6">
+          <div class="twin-badge" title="TikTok Down v1.0.7">
             <span>TT</span><span>DL</span>
           </div>
         </div>
@@ -85,7 +85,7 @@
             <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="22"/></svg>
             <span>开始识别字幕</span>
           </button>
-          <button type="button" class="neu-btn xs-btn" id="ed-btn-quick-extract" title="分离并导出原视频里的完整音频 (MP3)">分离原音频</button>
+          <button type="button" class="neu-btn xs-btn" id="ed-btn-quick-extract" title="将原视频中的音频分离到下方「原音轨」，选中原音轨按 Del 可删除音频仅保留画面">分离原音频</button>
         </div>
 
         <div class="ed-toolbar-right">
@@ -125,7 +125,7 @@
             <div class="ed-trans-left">
               <button type="button" class="icon-circle-sm" id="ed-btn-play" title="播放 / 暂停 (空格)">
                 <svg id="ed-icon-play" viewBox="0 0 24 24" width="14" height="14" fill="currentColor"><polygon points="7 5 19 12 7 19 7 5"/></svg>
-                <svg id="ed-icon-pause" viewBox="0 0 24 24" width="14" height="14" fill="currentColor" hidden><rect x="6" y="5" width="4" height="14" rx="1"/><rect x="14" y="5" width="4" height="14" rx="1"/></svg>
+                <svg id="ed-icon-pause" viewBox="0 0 24 24" width="14" height="14" fill="currentColor" style="display:none" hidden><rect x="6" y="5" width="4" height="14" rx="1"/><rect x="14" y="5" width="4" height="14" rx="1"/></svg>
               </button>
               <button type="button" class="icon-circle-sm" id="ed-btn-prev-cue" title="跳到上一句字幕">
                 <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>
@@ -146,29 +146,52 @@
             </div>
           </div>
 
-          <!-- 3-Track Synchronized Visual Timeline -->
+          <!-- 4-Track Synchronized Visual Timeline (Video / Original Audio / Subtitles / Cloned Voice) -->
           <div class="ed-timeline-shell">
             <div class="ed-tl-labels">
               <div class="ed-tl-ruler-corner">时间线</div>
               <div class="ed-tl-label">
-                <span>原音轨</span>
-                <span class="ed-tl-sub-tag" id="ed-tl-orig-tag">原声</span>
+                <div class="ed-tl-lbl-row">
+                  <span>视频轨</span>
+                </div>
+                <span class="ed-tl-sub-tag" id="ed-tl-vid-tag">画面</span>
               </div>
               <div class="ed-tl-label">
-                <span>字幕轨</span>
+                <div class="ed-tl-lbl-row">
+                  <span>原音轨</span>
+                  <button type="button" class="ed-spk-btn" id="ed-btn-mute-orig" title="开启/关闭原音轨声音">
+                    <svg class="spk-on" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>
+                    <svg class="spk-off" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" hidden><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><line x1="23" y1="9" x2="17" y2="15"/><line x1="17" y1="9" x2="23" y2="15"/></svg>
+                  </button>
+                </div>
+                <span class="ed-tl-sub-tag" id="ed-tl-orig-tag">附着</span>
+              </div>
+              <div class="ed-tl-label">
+                <div class="ed-tl-lbl-row">
+                  <span>字幕轨</span>
+                  <button type="button" class="ed-spk-btn" id="ed-btn-hide-subs" title="显示/隐藏预览字幕">
+                    <svg class="eye-on" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
+                    <svg class="eye-off" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" hidden><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"/><line x1="1" y1="1" x2="23" y2="23"/></svg>
+                  </button>
+                </div>
                 <span class="ed-tl-sub-tag" id="ed-tl-sub-count">0 条</span>
               </div>
               <div class="ed-tl-label">
-                <span>克隆配音</span>
+                <div class="ed-tl-lbl-row">
+                  <span>配音轨</span>
+                  <button type="button" class="ed-spk-btn" id="ed-btn-mute-voice" title="开启/关闭克隆配音轨声音">
+                    <svg class="spk-on" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>
+                    <svg class="spk-off" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" hidden><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><line x1="23" y1="9" x2="17" y2="15"/><line x1="17" y1="9" x2="23" y2="15"/></svg>
+                  </button>
+                </div>
                 <span class="ed-tl-sub-tag" id="ed-tl-voice-count">0 段</span>
               </div>
             </div>
             <div class="ed-tl-scroll" id="ed-tl-scroll">
               <div class="ed-tl-canvas" id="ed-tl-canvas">
                 <div class="ed-tl-ruler" id="ed-tl-ruler"></div>
-                <div class="ed-tl-track" id="ed-tl-track-orig">
-                  <div class="ed-wave-wrap" id="ed-orig-wave"></div>
-                </div>
+                <div class="ed-tl-track" id="ed-tl-track-video"></div>
+                <div class="ed-tl-track" id="ed-tl-track-orig"></div>
                 <div class="ed-tl-track" id="ed-tl-track-subs"></div>
                 <div class="ed-tl-track" id="ed-tl-track-voice"></div>
                 <div class="ed-playhead" id="ed-playhead"><div class="ed-playhead-cap"></div></div>
@@ -492,7 +515,7 @@
               <div class="ed-prop-card">
                 <div class="ed-prop-head">
                   <span class="ed-prop-title">声音克隆 &amp; 音色库</span>
-                  <span class="ed-prop-tags">ZipVoice 本地离线零样本克隆</span>
+                  <span class="ed-prop-tags">多引擎零样本声音克隆</span>
                 </div>
                 <div class="ed-btn-row">
                   <button type="button" class="neu-btn xs-btn" id="ed-btn-upload-voice">上传参考语音 (3~15秒)</button>
@@ -525,23 +548,69 @@
               <div class="ed-prop-card">
                 <div class="ed-prop-head">
                   <span class="ed-prop-title">音色合成配音 &amp; 音画对齐</span>
+                  <span class="ed-prop-tags">多引擎精度 · 语气语调</span>
                 </div>
+
+                <!-- Voice Model Engine Selector -->
+                <div class="ed-field">
+                  <div class="ed-inline-between">
+                    <label>克隆合成模型（可选高精度原版或其他开源引擎）</label>
+                    <button type="button" class="text-pill-btn" id="ed-btn-dl-voice-model" hidden>预下载该模型</button>
+                  </div>
+                  <select class="neu-select sm-sel" id="ed-tts-model-sel"></select>
+                  <div class="ed-model-desc" id="ed-tts-model-desc"></div>
+                </div>
+
+                <!-- Local Fine-Tuning Controls (Steps & CFG Guidance) -->
+                <div class="ed-grid-2" id="ed-local-tts-tune">
+                  <div class="ed-field">
+                    <label>采样精度步数 <strong id="lbl-tts-steps">16</strong> 步</label>
+                    <input type="range" class="neu-range" id="ed-tts-steps" min="4" max="24" step="2" value="16" />
+                  </div>
+                  <div class="ed-field">
+                    <label>语调引导 (CFG) <strong id="lbl-tts-cfg">1.0</strong></label>
+                    <input type="range" class="neu-range" id="ed-tts-cfg" min="0.5" max="4.5" step="0.25" value="1.0" />
+                  </div>
+                </div>
+
+                <!-- External Open-Source API Settings (CosyVoice2 / GPT-SoVITS / Fish-Speech) -->
+                <div class="ed-voice-stage" id="ed-api-opts-box" hidden>
+                  <div class="ed-grid-2">
+                    <div class="ed-field">
+                      <label>开源服务地址 (URL)</label>
+                      <input type="text" class="neu-input sm-inp" id="ed-tts-api-url" placeholder="http://127.0.0.1:50000" />
+                    </div>
+                    <div class="ed-field">
+                      <label>API Key（本地服务可留空）</label>
+                      <input type="password" class="neu-input sm-inp" id="ed-tts-api-key" placeholder="可选" />
+                    </div>
+                  </div>
+                  <div class="ed-field">
+                    <label>情感 / 语气控制指令（CosyVoice2/3 支持，如：用开心激动的语气说、用四川话说）</label>
+                    <input type="text" class="neu-input sm-inp" id="ed-tts-instruct" placeholder="留空则按下方语气风格自动生成指令" />
+                  </div>
+                </div>
+
                 <div class="ed-grid-2">
                   <div class="ed-field">
                     <label>使用已保存音色</label>
                     <select class="neu-select sm-sel" id="ed-tts-voice-sel"></select>
                   </div>
                   <div class="ed-field">
-                    <label>合成语速 <strong id="lbl-tts-speed">1.00</strong>x</label>
-                    <input type="range" class="neu-range" id="ed-tts-speed" min="0.7" max="1.5" step="0.05" value="1.0" />
+                    <label>语气 / 情感风格</label>
+                    <select class="neu-select sm-sel" id="ed-tts-prosody"></select>
                   </div>
+                </div>
+                <div class="ed-field">
+                  <label>合成语速 <strong id="lbl-tts-speed">1.00</strong>x（配合感叹号！问号？省略号…可增强语气变化）</label>
+                  <input type="range" class="neu-range" id="ed-tts-speed" min="0.7" max="1.5" step="0.05" value="1.0" />
                 </div>
                 <div class="ed-field">
                   <div class="ed-inline-between">
                     <label>输入配音文字（支持中英文）</label>
                     <button type="button" class="text-pill-btn" id="ed-btn-fill-from-subs">填入全部字幕</button>
                   </div>
-                  <textarea class="ed-textarea" id="ed-tts-text" rows="3" placeholder="输入想用克隆音色朗读的文案..."></textarea>
+                  <textarea class="ed-textarea" id="ed-tts-text" rows="3" placeholder="输入想用克隆音色朗读的文案（适当加入？！…等标点让语调更自然）..."></textarea>
                 </div>
                 <div class="ed-btn-row">
                   <button type="button" class="cta-primary-btn xs-cta" id="ed-btn-gen-tts" style="flex:1;">用选中音色生成音频</button>
