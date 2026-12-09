@@ -119,6 +119,12 @@ class Settings:
     embed_metadata: bool = True
     embed_chapters: bool = True
     sponsorblock: bool = False
+    # --- video mirror & perceptual hash (aetilius/pHash) ---
+    video_mirror: bool = False
+    phash_shift: bool = False
+    phash_strength: str = "standard"  # "light" | "standard" | "strong"
+    phash_video_threshold: int = 20   # 64-bit DCT Hamming distance threshold (12-32)
+    phash_audio_threshold: int = 35   # Audio BER threshold percentage (20-48 => 0.20-0.48)
     # --- playlist ---
     yes_playlist: bool = False
     use_archive: bool = False
@@ -193,6 +199,8 @@ class Settings:
         self.sub_font_size = max(24, min(96, self.sub_font_size))
         self.sub_margin_v = max(2, min(40, self.sub_margin_v))
         self.sub_outline_width = max(0, min(8, self.sub_outline_width))
+        self.phash_video_threshold = max(12, min(32, self.phash_video_threshold))
+        self.phash_audio_threshold = max(20, min(48, self.phash_audio_threshold))
 
     def save(self) -> None:
         try:

@@ -5,7 +5,7 @@
   const URL_RE = /https?:\/\/[^\s<>"'）】》\]]+/gi;
 
   const state = {
-    env: { ytdlp_version: "", ffmpeg_ok: true, ffmpeg_path: "", version: "1.0.3" },
+    env: { ytdlp_version: "", ffmpeg_ok: true, ffmpeg_path: "", version: "1.0.4" },
     settings: {},
     translateTargets: [],
     subtitleFonts: [],
@@ -25,6 +25,7 @@
     lastFailedUrl: "",
     activeTab: "download",
     errorModalText: "",
+    phash: { src: null, outputPath: "", running: false, cmpA: null, cmpB: null },
   };
 
   const $ = (id) => document.getElementById(id);
@@ -165,6 +166,26 @@
     if (embSel) {
       embSel.value = s.sub_embed_mode || "hard";
       embSel.disabled = !subsOn;
+    }
+
+    const mCb = $("quick-mirror");
+    const pCb = $("quick-phash");
+    const pStr = $("quick-phash-strength");
+    const pHint = $("quick-phash-hint");
+    if (mCb) mCb.checked = !!s.video_mirror;
+    if (pCb) pCb.checked = !!s.phash_shift;
+    if (pStr) {
+      pStr.value = s.phash_strength || "standard";
+      pStr.disabled = !s.phash_shift;
+    }
+    if (pHint) {
+      const vth = s.phash_video_threshold || 20;
+      const ath = s.phash_audio_threshold || 35;
+      pHint.textContent = s.phash_shift
+        ? `阈值 DCT≥${vth}/64 · BER≥${ath}%`
+        : s.video_mirror
+          ? "下载时自动左右镜像"
+          : "DCT + Bark 闭环校验";
     }
   }
 
@@ -422,6 +443,15 @@
         <button class="task-micro-btn" data-action="reveal" data-tid="${t.id}" title="打开所在文件夹">
           <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
         </button>`;
+      const rawParts = String(t.status_text || "已完成")
+        .split(" · ")
+        .map((s) => s.trim())
+        .filter(Boolean);
+      const primaryStatus = rawParts[0] || "已完成";
+      const extraTags = rawParts.slice(1);
+      const tagsHtml = extraTags.length
+        ? `<div class="task-tags-row">${extraTags.map((tg) => `<span class="task-tag-pill">${esc(tg)}</span>`).join("")}</div>`
+        : "";
       bodyBottom = `
         <div class="task-meta-row">
           <span class="task-meta-left">
@@ -430,9 +460,9 @@
           </span>
           <span class="task-ok">
             <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>
-            ${esc(t.status_text || "已完成")}
+            ${esc(primaryStatus)}
           </span>
-        </div>`;
+        </div>${tagsHtml}`;
     } else if (t.state === "error") {
       actionsHtml = `
         <button class="task-micro-btn" data-action="retry" data-tid="${t.id}" title="重新下载">
@@ -908,6 +938,11 @@
     $("set-sub-outline-width").value = s.sub_outline_width ?? 3;
     $("set-sub-bg-box").checked = !!s.sub_bg_box;
     updateSubStylePreview();
+    $("set-video-mirror").checked = !!s.video_mirror;
+    $("set-phash-shift").checked = !!s.phash_shift;
+    $("set-phash-strength").value = s.phash_strength || "standard";
+    $("set-phash-vth").value = s.phash_video_threshold ?? 20;
+    $("set-phash-ath").value = s.phash_audio_threshold ?? 35;
     $("set-embed-thumb").checked = !!s.embed_thumbnail;
     $("set-embed-meta").checked = !!s.embed_metadata;
     $("set-sponsorblock").checked = !!s.sponsorblock;
@@ -933,8 +968,8 @@
   }
 
   function switchSettingsTab(tab) {
-    document.querySelectorAll(".modal-tab").forEach((b) => b.classList.toggle("active", b.dataset.stab === tab));
-    document.querySelectorAll(".stab-pane").forEach((p) => p.classList.toggle("active", p.id === `stab-${tab}`));
+    document.querySelectorAll("#settings-modal .modal-tab").forEach((b) => b.classList.toggle("active", b.dataset.stab === tab));
+    document.querySelectorAll("#settings-modal .stab-pane").forEach((p) => p.classList.toggle("active", p.id === `stab-${tab}`));
     if (tab === "logs") renderLogs();
   }
 
@@ -970,6 +1005,11 @@
       sub_outline_color: $("set-sub-outline-color").value || "#12141A",
       sub_outline_width: Number($("set-sub-outline-width").value ?? 3),
       sub_bg_box: $("set-sub-bg-box").checked,
+      video_mirror: $("set-video-mirror").checked,
+      phash_shift: $("set-phash-shift").checked,
+      phash_strength: $("set-phash-strength").value || "standard",
+      phash_video_threshold: Number($("set-phash-vth").value) || 20,
+      phash_audio_threshold: Number($("set-phash-ath").value) || 35,
       embed_thumbnail: $("set-embed-thumb").checked,
       embed_metadata: $("set-embed-meta").checked,
       embed_chapters: $("set-embed-meta").checked,
@@ -1150,6 +1190,106 @@
     $("edge-modal").hidden = false;
   }
 
+  // ------------------------------------------------------------------ pHash & Mirror tool modal
+  function switchPhashTab(tab) {
+    document.querySelectorAll(".phash-tab").forEach((b) => b.classList.toggle("active", b.dataset.ptab === tab));
+    document.querySelectorAll(".ptab-pane").forEach((p) => p.classList.toggle("active", p.id === `ptab-${tab}`));
+  }
+
+  function openPhashModal(tab = "transform") {
+    const s = state.settings;
+    $("ph-opt-mirror").checked = !!s.video_mirror;
+    $("ph-opt-shift").checked = true;
+    $("ph-opt-strength").value = s.phash_strength || "standard";
+    $("ph-opt-vth").value = s.phash_video_threshold ?? 20;
+    $("ph-opt-ath").value = s.phash_audio_threshold ?? 35;
+    switchPhashTab(tab);
+    $("phash-modal").hidden = false;
+  }
+
+  function shortHex(h, maxLen = 18) {
+    if (!h) return "—";
+    return h.length > maxLen ? `${h.slice(0, maxLen)}…` : h;
+  }
+
+  function renderPhashComparison(cmp, metricsEl, diffEl, verdictEl, meta = {}) {
+    if (!cmp) {
+      metricsEl.innerHTML = "";
+      diffEl.innerHTML = "";
+      verdictEl.innerHTML = `<span class="phash-badge ok">处理完成</span><span>${esc(meta.fallbackText || "文件已生成")}</span>`;
+      return;
+    }
+    const passed = !!cmp.passed;
+    const lvlMap = { 1: "轻度 1 级", 2: "标准 2 级", 3: "强力 3 级" };
+    const lvlNote = meta.usedLevel ? `（${lvlMap[meta.usedLevel] || `第 ${meta.usedLevel} 级`}）` : "";
+    if (meta.isCompare) {
+      verdictEl.innerHTML = passed
+        ? `<span class="phash-badge ok">已脱离相似阈值</span><span>两文件感知哈希差异显著，判定为不同指纹</span>`
+        : `<span class="phash-badge warn">处于相似阈值内</span><span>两文件感知哈希较接近，可能被判定为相似内容</span>`;
+    } else {
+      verdictEl.innerHTML = passed
+        ? `<span class="phash-badge ok">已脱离相似阈值</span><span>校验通过${esc(lvlNote)} · 已生成新文件</span>`
+        : `<span class="phash-badge warn">未达设定阈值</span><span>已生成文件${esc(lvlNote)}，可调高强度或勾选镜像重试</span>`;
+    }
+
+    const boxes = [];
+    if (cmp.video_hamming !== null && cmp.video_hamming !== undefined) {
+      const dist = Number(cmp.video_hamming);
+      const th = Number(cmp.video_threshold || 20);
+      const pct = Math.min(100, Math.round((dist / 64) * 100));
+      const thPct = Math.min(98, Math.round((th / 64) * 100));
+      const cls = cmp.video_passed ? "ok" : "warn";
+      boxes.push(`
+        <div class="phash-metric-box">
+          <div class="phash-metric-top">
+            <span class="phash-metric-label">图像 / 视频 DCT 汉明距离</span>
+            <span class="phash-metric-val ${cls}">${dist} / 64</span>
+          </div>
+          <div class="phash-bar-track">
+            <div class="phash-bar-fill ${cls}" style="width:${pct}%"></div>
+            <div class="phash-bar-mark" style="left:${thPct}%" title="阈值 ${th}/64"></div>
+          </div>
+          <div class="phash-metric-sub">目标阈值 ≥ ${th}/64 · ${cmp.video_passed ? "已超出相似阈值" : "仍在相似区间内"}</div>
+        </div>
+      `);
+    }
+    if (cmp.audio_ber !== null && cmp.audio_ber !== undefined) {
+      const ber = Number(cmp.audio_ber);
+      const berPct = Math.round(ber * 1000) / 10;
+      const thPct = Math.round(Number(cmp.audio_threshold || 0.35) * 100);
+      const barPct = Math.min(100, Math.round((ber / 0.6) * 100));
+      const markPct = Math.min(98, Math.round((Number(cmp.audio_threshold || 0.35) / 0.6) * 100));
+      const cls = cmp.audio_passed ? "ok" : "warn";
+      boxes.push(`
+        <div class="phash-metric-box">
+          <div class="phash-metric-top">
+            <span class="phash-metric-label">音频 Bark 频带误码率 (BER)</span>
+            <span class="phash-metric-val ${cls}">${berPct}% (${ber.toFixed(3)})</span>
+          </div>
+          <div class="phash-bar-track">
+            <div class="phash-bar-fill ${cls}" style="width:${barPct}%"></div>
+            <div class="phash-bar-mark" style="left:${markPct}%" title="阈值 ${thPct}%"></div>
+          </div>
+          <div class="phash-metric-sub">目标阈值 ≥ ${thPct}% · ${cmp.audio_passed ? "已超出相似阈值" : "仍在相似区间内"}</div>
+        </div>
+      `);
+    }
+    metricsEl.style.gridTemplateColumns = boxes.length === 1 ? "1fr" : "1fr 1fr";
+    metricsEl.innerHTML = boxes.join("");
+
+    const rows = [];
+    if (cmp.orig_video_hex || cmp.new_video_hex) {
+      rows.push(`<div class="phash-diff-row"><span class="phash-diff-key">DCT 视觉 pHash</span><span class="phash-diff-val">${esc(cmp.orig_video_hex || "—")}  →  ${esc(cmp.new_video_hex || "—")}</span></div>`);
+    }
+    if (cmp.orig_audio_hex || cmp.new_audio_hex) {
+      rows.push(`<div class="phash-diff-row"><span class="phash-diff-key">Bark 音频 pHash</span><span class="phash-diff-val">${esc(cmp.orig_audio_hex || "—")}  →  ${esc(cmp.new_audio_hex || "—")}</span></div>`);
+    }
+    if (cmp.orig_sha256 || cmp.new_sha256) {
+      rows.push(`<div class="phash-diff-row"><span class="phash-diff-key">文件 SHA-256</span><span class="phash-diff-val">${esc(shortHex(cmp.orig_sha256, 16))}  →  ${esc(shortHex(cmp.new_sha256, 16))}</span></div>`);
+    }
+    diffEl.innerHTML = rows.join("");
+  }
+
   // ------------------------------------------------------------------ backend events
   window.__onAppEvent = (name, payload) => {
     if (name === "parse_progress") {
@@ -1229,6 +1369,38 @@
         }
       } else if (payload && payload.error) {
         toast(payload.error);
+      }
+    } else if (name === "phash_progress") {
+      const msg = (payload && payload.message) || "FFmpeg 正在处理中...";
+      const el = $("ph-progress-msg");
+      if (el) el.textContent = msg;
+      setFooterStatus({ text: msg, busy: true });
+    } else if (name === "phash_done") {
+      state.phash.running = false;
+      const runBtn = $("btn-phash-run");
+      if (runBtn) {
+        runBtn.disabled = !state.phash.src;
+        runBtn.textContent = "开始处理并校验";
+      }
+      setIdleFooter();
+      if (payload && payload.ok) {
+        state.phash.outputPath = payload.output_path || "";
+        const msgEl = $("ph-progress-msg");
+        if (msgEl) msgEl.textContent = `处理完成：${payload.output_path}`;
+        $("ph-result-card").hidden = false;
+        renderPhashComparison(
+          payload.comparison,
+          $("ph-res-metrics"),
+          $("ph-res-diff"),
+          $("ph-res-verdict"),
+          { usedLevel: payload.used_level, fallbackText: "FFmpeg 镜像处理已完成" }
+        );
+        toast(payload.comparison && payload.comparison.passed ? "pHash 校验通过：已脱离相似阈值" : "FFmpeg 媒体处理完成");
+      } else {
+        const err = (payload && payload.error) || "处理失败";
+        const msgEl = $("ph-progress-msg");
+        if (msgEl) msgEl.textContent = `处理失败：${err}`;
+        toast(err);
       }
     } else if (name === "queue_update") {
       state.tasks = payload.tasks || [];
@@ -1443,6 +1615,171 @@
     $("quick-embed-mode").addEventListener("change", (e) => {
       saveQuickSubs({ sub_embed_mode: e.target.value, embed_subs: e.target.value !== "none" });
     });
+
+    // Quick FFmpeg Mirror & aetilius/pHash Strip
+    $("quick-mirror").addEventListener("change", (e) => {
+      const checked = e.target.checked;
+      saveQuickSubs({ video_mirror: checked });
+      toast(checked ? "已开启下载后 FFmpeg 视频镜像翻转" : "已关闭视频镜像翻转");
+    });
+    $("quick-phash").addEventListener("change", (e) => {
+      const checked = e.target.checked;
+      saveQuickSubs({ phash_shift: checked });
+      toast(checked ? "已开启下载后 pHash 感知哈希改变与闭环校验" : "已关闭自动 pHash 改哈希");
+    });
+    $("quick-phash-strength").addEventListener("change", (e) => {
+      saveQuickSubs({ phash_strength: e.target.value });
+    });
+    $("btn-open-phash-tool").addEventListener("click", () => openPhashModal("transform"));
+    $("btn-settings-open-phash").addEventListener("click", () => {
+      $("settings-modal").hidden = true;
+      openPhashModal("transform");
+    });
+
+    // pHash Modal Controls
+    document.querySelectorAll(".phash-tab").forEach((b) => {
+      b.addEventListener("click", () => switchPhashTab(b.dataset.ptab));
+    });
+    $("btn-close-phash").addEventListener("click", () => ($("phash-modal").hidden = true));
+    $("btn-done-phash").addEventListener("click", () => ($("phash-modal").hidden = true));
+
+    const kindLabels = { video: "视频", image: "图像", audio: "音频" };
+    $("btn-phash-pick").addEventListener("click", async () => {
+      if (!api() || state.phash.running) return;
+      const btn = $("btn-phash-pick");
+      btn.disabled = true;
+      btn.textContent = "计算哈希中...";
+      try {
+        const r = await api().pick_media_for_phash();
+        if (r && r.ok) {
+          state.phash.src = r;
+          state.phash.outputPath = "";
+          const kindEl = $("ph-file-kind");
+          kindEl.textContent = kindLabels[r.kind] || r.kind.toUpperCase();
+          kindEl.hidden = false;
+          $("ph-file-name").textContent = r.name;
+          $("ph-file-name").title = r.path;
+          const parts = [];
+          if (r.width && r.height) parts.push(`${r.width}×${r.height}`);
+          if (r.duration) parts.push(`时长 ${r.duration}s`);
+          parts.push(r.path);
+          $("ph-file-meta").textContent = parts.join(" · ");
+          $("ph-orig-fp").hidden = false;
+          $("ph-orig-vhex").textContent = r.video_hex || "无视频/图像轨";
+          $("ph-orig-vhex").title = r.video_hex || "";
+          $("ph-orig-ahex").textContent = r.audio_hex || "无音频轨";
+          $("ph-orig-ahex").title = r.audio_hex || "";
+          $("ph-orig-sha").textContent = shortHex(r.sha256, 20);
+          $("ph-orig-sha").title = r.sha256 || "";
+          $("btn-phash-run").disabled = false;
+          $("ph-result-card").hidden = true;
+          $("ph-progress-msg").textContent = "已提取原始 aetilius/pHash 指纹，可开始处理";
+        } else if (r && !r.cancelled && r.error) {
+          toast(r.error);
+        }
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "选择媒体文件";
+      }
+    });
+
+    $("btn-phash-run").addEventListener("click", async () => {
+      if (!api() || !state.phash.src || state.phash.running) return;
+      const mirror = $("ph-opt-mirror").checked;
+      const shift = $("ph-opt-shift").checked;
+      if (!mirror && !shift) {
+        toast("请至少勾选「镜像翻转」或「改变感知哈希」之一");
+        return;
+      }
+      state.phash.running = true;
+      const btn = $("btn-phash-run");
+      btn.disabled = true;
+      btn.textContent = "处理中...";
+      $("ph-result-card").hidden = true;
+      const r = await api().run_local_phash_transform({
+        path: state.phash.src.path,
+        mirror,
+        phash_shift: shift,
+        strength: $("ph-opt-strength").value,
+        video_threshold: Number($("ph-opt-vth").value) || 20,
+        audio_threshold: Number($("ph-opt-ath").value) || 35,
+      });
+      if (!r || !r.ok) {
+        state.phash.running = false;
+        btn.disabled = false;
+        btn.textContent = "开始处理并校验";
+        toast((r && r.error) || "启动处理失败");
+      }
+    });
+
+    $("btn-ph-open-file").addEventListener("click", async () => {
+      if (!api() || !state.phash.outputPath) return;
+      const r = await api().open_file(state.phash.outputPath);
+      if (r && !r.ok) toast(r.error || "无法打开文件");
+    });
+    $("btn-ph-reveal-file").addEventListener("click", async () => {
+      if (!api() || !state.phash.outputPath) return;
+      await api().reveal_file(state.phash.outputPath, "");
+    });
+
+    async function pickCompareSlot(slot) {
+      if (!api()) return;
+      const btnId = slot === "a" ? "btn-cmp-pick-a" : "btn-cmp-pick-b";
+      const btn = $(btnId);
+      const oldTxt = btn.textContent;
+      btn.disabled = true;
+      btn.textContent = "计算中...";
+      try {
+        const r = await api().pick_media_for_phash();
+        if (r && r.ok) {
+          if (slot === "a") state.phash.cmpA = r;
+          else state.phash.cmpB = r;
+          $(slot === "a" ? "cmp-name-a" : "cmp-name-b").textContent = `${r.name} (${kindLabels[r.kind] || r.kind})`;
+          const lines = [];
+          if (r.video_hex) lines.push(`DCT: ${r.video_hex}`);
+          if (r.audio_hex) lines.push(`Bark: ${r.audio_hex}`);
+          $(slot === "a" ? "cmp-hash-a" : "cmp-hash-b").innerHTML = lines.map((l) => `<div>${esc(l)}</div>`).join("");
+          $("btn-phash-compare").disabled = !(state.phash.cmpA && state.phash.cmpB);
+          $("ph-cmp-result").hidden = true;
+        } else if (r && !r.cancelled && r.error) {
+          toast(r.error);
+        }
+      } finally {
+        btn.disabled = false;
+        btn.textContent = oldTxt;
+      }
+    }
+    $("btn-cmp-pick-a").addEventListener("click", () => pickCompareSlot("a"));
+    $("btn-cmp-pick-b").addEventListener("click", () => pickCompareSlot("b"));
+    $("btn-phash-compare").addEventListener("click", async () => {
+      if (!api() || !state.phash.cmpA || !state.phash.cmpB) return;
+      const btn = $("btn-phash-compare");
+      btn.disabled = true;
+      btn.textContent = "比对中...";
+      try {
+        const r = await api().compare_local_phash_files(
+          state.phash.cmpA.path,
+          state.phash.cmpB.path,
+          Number($("ph-opt-vth").value) || 20,
+          Number($("ph-opt-ath").value) || 35
+        );
+        if (r && r.ok) {
+          $("ph-cmp-result").hidden = false;
+          renderPhashComparison(
+            r.comparison,
+            $("cmp-res-metrics"),
+            $("cmp-res-diff"),
+            $("cmp-res-verdict"),
+            { isCompare: true }
+          );
+        } else {
+          toast((r && r.error) || "对比失败");
+        }
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "计算感知哈希距离";
+      }
+    });
     async function pickAndTranslateLocalSub(lang, mode, embedMode, doTr) {
       if (!api()) return;
       const r = await api().translate_local_subtitle(lang, mode, embedMode, doTr);
@@ -1565,7 +1902,7 @@
         toast("已恢复默认设置");
       }
     });
-    document.querySelectorAll(".modal-tab").forEach((b) => {
+    document.querySelectorAll("#settings-modal .modal-tab").forEach((b) => {
       b.addEventListener("click", () => switchSettingsTab(b.dataset.stab));
     });
     $("btn-set-outdir").addEventListener("click", async () => {
@@ -1612,7 +1949,7 @@
     });
 
     // Backdrop click & Esc to close modals
-    ["settings-modal", "raw-modal", "error-modal", "edge-modal"].forEach((id) => {
+    ["settings-modal", "raw-modal", "error-modal", "edge-modal", "phash-modal"].forEach((id) => {
       $(id).addEventListener("click", (e) => {
         if (e.target.id === id) $(id).hidden = true;
       });
@@ -1623,6 +1960,7 @@
         $("raw-modal").hidden = true;
         $("error-modal").hidden = true;
         $("edge-modal").hidden = true;
+        $("phash-modal").hidden = true;
       }
     });
   }

@@ -91,6 +91,27 @@ def main() -> int:
         )
         return 0 if (asr.get("ok") and tr.get("ok") and burned[0]) else 1
 
+    # Internal self-test hook so frozen builds can verify FFmpeg mirror + aetilius/pHash shift
+    if len(sys.argv) >= 4 and sys.argv[1] == "--self-test-phash":
+        import json
+        from videdown.options import find_ffmpeg
+        from videdown.phash_tool import process_media_ffmpeg
+
+        media_path, out_json = sys.argv[2], sys.argv[3]
+        ff = find_ffmpeg()
+        res = process_media_ffmpeg(
+            media_path,
+            ff,
+            mirror=True,
+            phash_shift=True,
+            strength="standard",
+            in_place=False,
+            verify_comparison=True,
+        )
+        Path(out_json).write_text(json.dumps(res, ensure_ascii=False, indent=2), encoding="utf-8")
+        passed = bool(res.get("ok") and (res.get("comparison") or {}).get("passed"))
+        return 0 if passed else 1
+
     # Guard against None stdio in PyInstaller --windowed mode on Windows
     if sys.stdout is None:
         sys.stdout = open(os.devnull, "w", encoding="utf-8")

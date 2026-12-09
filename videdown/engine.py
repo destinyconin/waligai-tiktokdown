@@ -26,12 +26,14 @@ from .options import (
     fmt_duration,
     network_args,
 )
+from .phash_tool import process_media_ffmpeg
 from .storage import JsonListStore, Settings, thumbs_dir
 from .subtitles import (
     TARGET_BY_CODE,
     burn_srt_into_video,
     embed_srt_into_video,
     find_downloaded_subtitles,
+    retime_srt_file,
     transcribe_video_to_srt,
     translate_subtitle_file,
 )
@@ -247,6 +249,12 @@ class DownloadTask:
     ai_generate_subs: bool = True
     whisper_model: str = "base"
     sub_style: dict[str, Any] = field(default_factory=dict)
+    video_mirror: bool = False
+    phash_shift: bool = False
+    phash_strength: str = "standard"
+    phash_video_threshold: int = 20
+    phash_audio_threshold: int = 35
+    phash_summary: str = ""
     error: str = ""
     hint: str = ""
     created_at: int = field(default_factory=lambda: int(time.time()))
@@ -520,6 +528,11 @@ class DownloadEngine:
                         "outline_width": self.settings.sub_outline_width,
                         "bg_box": self.settings.sub_bg_box,
                     },
+                    video_mirror=bool(self.settings.video_mirror),
+                    phash_shift=bool(self.settings.phash_shift),
+                    phash_strength=str(self.settings.phash_strength or "standard"),
+                    phash_video_threshold=int(self.settings.phash_video_threshold or 20),
+                    phash_audio_threshold=int(self.settings.phash_audio_threshold or 35),
                 )
                 self._tasks.insert(0, task)
                 created.append(task.to_public())
@@ -664,13 +677,22 @@ class DownloadEngine:
                 if filepath and os.path.exists(filepath):
                     task.filepath = filepath
 
-                # Post-download subtitle pipeline: platform SRT -> AI Whisper ASR fallback -> translate -> burn/embed
+                # 1) FFmpeg Mirror & aetilius/pHash shift BEFORE ASR / subtitle burn-in so:
+                #    - subtitles remain upright (not mirrored backwards!)
+                #    - ASR timestamps match final trimmed/retimed video 100%!
+                trim_sec = 0.0
+                speed_val = 1.0
+                if (task.video_mirror or task.phash_shift) and task.filepath and not task.cancel_event.is_set():
+                    trim_sec, speed_val = self._post_process_media_transforms(task, push)
+
+                # 2) Subtitle pipeline: platform SRT (retimed if speed/trim changed) -> AI Whisper -> translate -> burn/embed
                 if (task.write_subs or task.translate_subs) and task.filepath and not task.cancel_event.is_set():
-                    self._post_process_subtitles(task, push)
+                    self._post_process_subtitles(task, push, trim_sec=trim_sec, speed_val=speed_val)
 
                 task.state = "finished"
                 task.percent = 100.0
-                task.status_text = task.sub_result_tag or "已完成"
+                tags = [x for x in (task.phash_summary, task.sub_result_tag) if x]
+                task.status_text = " · ".join(["已完成", *tags]) if tags else "已完成"
                 task.speed_text = task.eta_text = ""
                 if task.filepath and os.path.exists(task.filepath):
                     try:
@@ -711,7 +733,73 @@ class DownloadEngine:
         self._emit_task(task)
         self._schedule()
 
-    def _post_process_subtitles(self, task: DownloadTask, push: Callable[[bool], None]) -> None:
+    def _post_process_media_transforms(
+        self,
+        task: DownloadTask,
+        push: Callable[[bool], None],
+    ) -> tuple[float, float]:
+        ff = find_ffmpeg(self.settings)
+        if not ff:
+            self.log("warning", "未找到 FFmpeg，跳过镜像/感知哈希处理", f"[#{task.id}] ")
+            return 0.0, 1.0
+
+        task.state = "postprocessing"
+        task.status_text = "正在执行 FFmpeg 镜像 / pHash 处理..."
+        push(True)
+
+        def on_prog(msg: str) -> None:
+            task.status_text = msg
+            push(True)
+
+        res = process_media_ffmpeg(
+            task.filepath,
+            ff,
+            mirror=task.video_mirror,
+            phash_shift=task.phash_shift,
+            strength=task.phash_strength,
+            video_threshold=task.phash_video_threshold,
+            audio_threshold=task.phash_audio_threshold / 100.0,
+            in_place=True,
+            on_progress=on_prog,
+        )
+        if not res.get("ok"):
+            self.log("warning", f"镜像/pHash 处理未完成：{res.get('error')}", f"[#{task.id}] ")
+            return 0.0, 1.0
+
+        parts: list[str] = []
+        if task.video_mirror:
+            parts.append("已镜像")
+        cmp_res = res.get("comparison") or {}
+        if task.phash_shift and cmp_res:
+            vh = cmp_res.get("video_hamming")
+            ab = cmp_res.get("audio_ber")
+            if vh is not None:
+                parts.append(f"pHash {vh}/64")
+            if ab is not None:
+                parts.append(f"音频BER {ab:.2f}")
+            self.log(
+                "app",
+                f"感知哈希变换完成 (级别 {res.get('used_level')}) · "
+                f"视频DCT距离={vh}/64 (阈值≥{cmp_res.get('video_threshold')}) · "
+                f"音频BER={ab} (阈值≥{cmp_res.get('audio_threshold')}) · "
+                f"脱离阈值={'是' if cmp_res.get('passed') else '否'} · "
+                f"Hash {cmp_res.get('orig_video_hex') or cmp_res.get('orig_audio_hex')} -> {cmp_res.get('new_video_hex') or cmp_res.get('new_audio_hex')}",
+                f"[#{task.id}] ",
+            )
+        elif task.video_mirror:
+            self.log("app", "FFmpeg 水平镜像翻转完成", f"[#{task.id}] ")
+
+        task.phash_summary = " · ".join(parts)
+        return float(res.get("trim_start") or 0.0), float(res.get("speed") or 1.0)
+
+    def _post_process_subtitles(
+        self,
+        task: DownloadTask,
+        push: Callable[[bool], None],
+        *,
+        trim_sec: float = 0.0,
+        speed_val: float = 1.0,
+    ) -> None:
         ff = find_ffmpeg(self.settings)
         vp = Path(task.filepath)
         subs = find_downloaded_subtitles(task.filepath)
@@ -728,6 +816,8 @@ class DownloadEngine:
                     if lang_part and not lang_part.startswith(target_prefix):
                         src_sub = cand
                         break
+            if trim_sec > 0.001 or abs(speed_val - 1.0) > 0.001:
+                retime_srt_file(src_sub, trim_start_sec=trim_sec, speed=speed_val)
             self.log("info", f"已获取平台自带字幕：{src_sub.name}", f"[#{task.id}] ")
         elif task.ai_generate_subs:
             task.state = "postprocessing"
@@ -762,13 +852,13 @@ class DownloadEngine:
                 err_msg = asr.get("error") or "未知异常"
                 self.log("warning", f"AI 字幕生成未完成：{err_msg}", f"[#{task.id}] ")
                 if asr.get("no_speech"):
-                    task.sub_result_tag = "已完成（未检测到人声）"
+                    task.sub_result_tag = "未检测到人声"
                 else:
-                    task.sub_result_tag = "已完成（字幕识别异常，见设置日志）"
+                    task.sub_result_tag = "字幕识别异常，见设置日志"
                 return
         else:
             self.log("info", "该视频无平台自带字幕，且未开启 AI 语音识别，跳过字幕处理", f"[#{task.id}] ")
-            task.sub_result_tag = "已完成（无自带字幕）"
+            task.sub_result_tag = "无自带字幕"
             return
 
         if src_sub is None or task.cancel_event.is_set():
@@ -817,22 +907,22 @@ class DownloadEngine:
             ok, err = burn_srt_into_video(task.filepath, str(final_srt), ff, style=task.sub_style)
             if ok:
                 self.log("app", "已将字幕清晰烧录到视频画面（硬字幕）", f"[#{task.id}] ")
-                task.sub_result_tag = "已完成 · 已烧录硬字幕"
+                task.sub_result_tag = "已烧录硬字幕"
             else:
                 self.log("warning", f"硬字幕烧录失败（已保留外挂 .srt）：{err}", f"[#{task.id}] ")
-                task.sub_result_tag = "已完成 · 已生成 .srt 字幕"
+                task.sub_result_tag = "已生成 .srt 字幕"
         elif is_video and ff and task.sub_embed_mode == "soft":
             task.state = "postprocessing"
             task.status_text = "正在将字幕写入视频轨道..."
             push(True)
             if embed_srt_into_video(task.filepath, str(final_srt), ff, target_lang=task.translate_target_lang):
                 self.log("app", "已将字幕封装写入视频软字幕轨", f"[#{task.id}] ")
-                task.sub_result_tag = "已完成 · 已嵌入字幕轨"
+                task.sub_result_tag = "已嵌入字幕轨"
             else:
                 self.log("warning", "软字幕写入失败（已保留外挂 .srt）", f"[#{task.id}] ")
-                task.sub_result_tag = "已完成 · 已生成 .srt 字幕"
+                task.sub_result_tag = "已生成 .srt 字幕"
         else:
-            task.sub_result_tag = "已完成 · 已生成 .srt 字幕"
+            task.sub_result_tag = "已生成 .srt 字幕"
 
     def _record_history(self, task: DownloadTask) -> None:
         rec = {

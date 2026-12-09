@@ -32,6 +32,7 @@ from .options import (
     find_ffmpeg,
     js_runtime_args,
 )
+from .phash_tool import compare_media_phash, compute_media_phash, process_media_ffmpeg
 from .storage import JsonListStore, Settings, app_data_dir, default_download_dir, disk_space_info
 from .subtitles import (
     SUBTITLE_FONTS,
@@ -398,6 +399,109 @@ class AppBridge:
 
         threading.Thread(target=worker, daemon=True).start()
         return {"ok": True, "started": True, "source": src_path, "is_video": is_video}
+
+    # --------------------------------------------------------------- local pHash & Mirror tool
+    def pick_media_for_phash(self) -> dict[str, Any]:
+        if not self._window:
+            return {"ok": False}
+        res = self._window.create_file_dialog(
+            webview.FileDialog.OPEN,
+            file_types=(
+                "媒体文件 (*.mp4;*.mkv;*.mov;*.webm;*.jpg;*.jpeg;*.png;*.webp;*.mp3;*.m4a;*.wav;*.flac)",
+                "所有文件 (*.*)",
+            ),
+        )
+        if not res:
+            return {"ok": False, "cancelled": True}
+        path = os.path.normpath(res[0])
+        ff = find_ffmpeg(self.settings)
+        if not ff:
+            return {"ok": False, "error": "未检测到 FFmpeg，请先配置 FFmpeg 路径"}
+        ph = compute_media_phash(path, ff)
+        if not ph.get("ok"):
+            return ph
+        return {
+            "ok": True,
+            "path": path,
+            "name": os.path.basename(path),
+            "kind": ph["kind"],
+            "duration": round(float(ph.get("duration") or 0), 1),
+            "width": ph.get("width", 0),
+            "height": ph.get("height", 0),
+            "video_hex": ph.get("video_hex", ""),
+            "audio_hex": ph.get("audio_hex", ""),
+            "sha256": ph.get("sha256", ""),
+            "has_video": ph.get("has_video", False),
+            "has_audio": ph.get("has_audio", False),
+        }
+
+    def run_local_phash_transform(self, payload: dict[str, Any]) -> dict[str, Any]:
+        path = str((payload or {}).get("path") or "").strip()
+        if not path or not os.path.isfile(path):
+            return {"ok": False, "error": "请先选择要处理的图像、视频或音频文件"}
+        ff = find_ffmpeg(self.settings)
+        if not ff:
+            return {"ok": False, "error": "未检测到 FFmpeg"}
+        mirror = bool(payload.get("mirror", False))
+        phash_shift = bool(payload.get("phash_shift", True))
+        strength = str(payload.get("strength") or self.settings.phash_strength or "standard")
+        v_th = int(payload.get("video_threshold") or self.settings.phash_video_threshold or 20)
+        a_th = int(payload.get("audio_threshold") or self.settings.phash_audio_threshold or 35)
+
+        def worker() -> None:
+            self.engine.log("app", f"开始本地媒体镜像/pHash处理：{os.path.basename(path)}", "[pHash] ")
+            self._push_event("phash_progress", {"message": "正在计算原始感知哈希并调用 FFmpeg 处理..."})
+            out = process_media_ffmpeg(
+                path,
+                ff,
+                mirror=mirror,
+                phash_shift=phash_shift,
+                strength=strength,
+                video_threshold=v_th,
+                audio_threshold=a_th / 100.0,
+                in_place=False,
+                verify_comparison=True,
+                on_progress=lambda m: self._push_event("phash_progress", {"message": m}),
+            )
+            if out.get("ok"):
+                cmp_res = out.get("comparison") or {}
+                self.engine.log(
+                    "app",
+                    f"本地 pHash 处理完成：{out['output_path']} | 视频距离={cmp_res.get('video_hamming')}/64 | 音频BER={cmp_res.get('audio_ber')}",
+                    "[pHash] ",
+                )
+            else:
+                self.engine.log("error", out.get("error", "处理失败"), "[pHash] ")
+            self._push_event("phash_done", out)
+
+        threading.Thread(target=worker, daemon=True).start()
+        return {"ok": True, "started": True}
+
+    def compare_local_phash_files(
+        self,
+        path_a: str,
+        path_b: str,
+        video_threshold: int | None = None,
+        audio_threshold: int | None = None,
+    ) -> dict[str, Any]:
+        ff = find_ffmpeg(self.settings)
+        if not ff:
+            return {"ok": False, "error": "未检测到 FFmpeg"}
+        if not (path_a and os.path.isfile(path_a) and path_b and os.path.isfile(path_b)):
+            return {"ok": False, "error": "请先选择两个有效文件进行对比"}
+        ph_a = compute_media_phash(path_a, ff)
+        ph_b = compute_media_phash(path_b, ff)
+        if not (ph_a.get("ok") and ph_b.get("ok")):
+            return {"ok": False, "error": "无法计算文件感知哈希"}
+        v_th = int(video_threshold) if video_threshold else self.settings.phash_video_threshold
+        a_th = int(audio_threshold) if audio_threshold else self.settings.phash_audio_threshold
+        cmp_res = compare_media_phash(
+            ph_a,
+            ph_b,
+            video_threshold=v_th,
+            audio_threshold=a_th / 100.0,
+        )
+        return {"ok": True, "comparison": cmp_res}
 
     # --------------------------------------------------------------- edge cookies sync
     def get_edge_cookie_status(self) -> dict[str, Any]:

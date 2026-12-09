@@ -161,6 +161,25 @@ def write_srt(cues: list[Cue], out_path: Path) -> None:
     out_path.write_text("\n".join(parts), encoding="utf-8")
 
 
+def retime_srt_file(path: Path, trim_start_sec: float = 0.0, speed: float = 1.0) -> None:
+    """Adjust pre-downloaded subtitle timestamps when FFmpeg trimmed/sped up a video."""
+    if not path.is_file() or (trim_start_sec <= 0.001 and abs(speed - 1.0) <= 0.001):
+        return
+    cues = parse_subtitle_file(path)
+    if not cues:
+        return
+    trim_ms = int(round(trim_start_sec * 1000))
+    spd = max(0.25, float(speed or 1.0))
+    adjusted: list[Cue] = []
+    for c in cues:
+        s = int(round(max(0, c.start_ms - trim_ms) / spd))
+        e = int(round(max(0, c.end_ms - trim_ms) / spd))
+        if e > s + 100:
+            adjusted.append(Cue(s, e, c.text))
+    if adjusted:
+        write_srt(adjusted, path)
+
+
 # ------------------------------------------------------------------ Local AI Whisper ASR
 def _load_whisper_model(model_size: str, proxy: str = ""):
     size = model_size if model_size in ("tiny", "base", "small", "medium") else "base"
