@@ -18,6 +18,15 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
 
+from .hardware import detect_hardware, model_hardware_advice
+from .runtime_manager import (
+    DeployCancelled,
+    dir_size_mb,
+    download_hf_files,
+    ensure_whisper_cuda_libs,
+    register_whisper_cuda_dlls,
+    resolve_endpoints,
+)
 from .storage import app_data_dir
 
 TRANSLATE_TARGETS: list[dict[str, str]] = [
@@ -33,12 +42,63 @@ TRANSLATE_TARGETS: list[dict[str, str]] = [
 ]
 TARGET_BY_CODE = {x["code"]: x for x in TRANSLATE_TARGETS}
 
-WHISPER_MODELS: list[dict[str, str]] = [
-    {"id": "tiny", "label": "Tiny（极速 · ~75MB）"},
-    {"id": "base", "label": "Base（推荐 · 均衡速度与准确度 · ~145MB）"},
-    {"id": "small", "label": "Small（高精度 · 中文更准 · ~480MB）"},
-    {"id": "medium", "label": "Medium（专业级 · ~1.5GB）"},
+WHISPER_MODELS: list[dict[str, Any]] = [
+    {
+        "id": "tiny",
+        "label": "Whisper Tiny（极速轻量 · ~75MB）",
+        "repo_id": "Systran/faster-whisper-tiny",
+        "size_mb": 75,
+        "min_vram_gb": 1.0,
+        "cpu_friendly": True,
+        "desc": "速度最快、体积最小（~75MB），适合无显卡低配 CPU 快速识别清晰人声",
+    },
+    {
+        "id": "base",
+        "label": "Whisper Base（均衡推荐 · ~145MB）",
+        "repo_id": "Systran/faster-whisper-base",
+        "size_mb": 145,
+        "min_vram_gb": 1.0,
+        "cpu_friendly": True,
+        "desc": "默认推荐模型（~145MB），无显卡 CPU 与独立显卡均可流畅识别中英字幕",
+    },
+    {
+        "id": "small",
+        "label": "Whisper Small（高精度中文 · ~480MB）",
+        "repo_id": "Systran/faster-whisper-small",
+        "size_mb": 480,
+        "min_vram_gb": 2.0,
+        "cpu_friendly": True,
+        "desc": "中文断句与错字率显著优于 Base（~480MB），CPU 与显卡均表现优秀",
+    },
+    {
+        "id": "medium",
+        "label": "Whisper Medium（专业级 · ~1.5GB）",
+        "repo_id": "Systran/faster-whisper-medium",
+        "size_mb": 1520,
+        "min_vram_gb": 5.0,
+        "cpu_friendly": False,
+        "desc": "专业多语种精度（~1.5GB），推荐 RTX 30/40/50 显卡加速，无显卡 CPU 也可运行",
+    },
+    {
+        "id": "large-v3-turbo",
+        "label": "Whisper Large-v3-Turbo（旗舰极速 · ~1.6GB · 40/50系推荐）",
+        "repo_id": "mobiuslabsgmbh/faster-whisper-large-v3-turbo",
+        "size_mb": 1620,
+        "min_vram_gb": 6.0,
+        "cpu_friendly": False,
+        "desc": "OpenAI 最新蒸馏旗舰模型，接近 Large-v3 精度但速度提升 4 倍，RTX 40/50 系显卡强烈推荐",
+    },
+    {
+        "id": "large-v3",
+        "label": "Whisper Large-v3（最高精度 · ~3.1GB · 推荐 8GB+ 显卡）",
+        "repo_id": "Systran/faster-whisper-large-v3",
+        "size_mb": 3090,
+        "min_vram_gb": 8.0,
+        "cpu_friendly": False,
+        "desc": "Whisper 系列最高识别准确率，嘈杂背景音与多语种混合场景首选（RTX 40/50 自动启用 FP16 加速）",
+    },
 ]
+WHISPER_BY_ID: dict[str, dict[str, Any]] = {m["id"]: m for m in WHISPER_MODELS}
 
 SUBTITLE_FONTS: list[dict[str, str]] = [
     {"id": "DouyinSans", "label": "抖音美好体（内置默认）", "css": "'DouyinSans', 'Microsoft YaHei UI', sans-serif"},
@@ -181,11 +241,164 @@ def retime_srt_file(path: Path, trim_start_sec: float = 0.0, speed: float = 1.0)
 
 
 # ------------------------------------------------------------------ Local AI Whisper ASR
-def _load_whisper_model(model_size: str, proxy: str = ""):
-    size = model_size if model_size in ("tiny", "base", "small", "medium") else "base"
+def resolve_local_whisper_dir(model_size: str) -> Path | None:
+    """Locate an already downloaded faster-whisper CTranslate2 model directory (local or HF cache)."""
+    meta = WHISPER_BY_ID.get(model_size)
+    if not meta:
+        return None
+    root = whisper_models_dir()
+    # 1. Direct local folder created by our one-click deployer
+    direct = root / "local" / model_size
+    if (direct / "model.bin").is_file() and (direct / "config.json").is_file():
+        return direct
+    # 2. Legacy huggingface_hub cache folder created by faster_whisper
+    repo_slug = "models--" + meta["repo_id"].replace("/", "--")
+    snaps = root / repo_slug / "snapshots"
+    if snaps.is_dir():
+        for snap in sorted(snaps.iterdir(), reverse=True):
+            if snap.is_dir() and (snap / "model.bin").is_file():
+                return snap
+    return None
+
+
+def get_whisper_models_catalog(device_pref: str = "auto") -> list[dict[str, Any]]:
+    hw = detect_hardware(device_pref)
+    out: list[dict[str, Any]] = []
+    for m in WHISPER_MODELS:
+        item = dict(m)
+        local_dir = resolve_local_whisper_dir(m["id"])
+        item["ready"] = local_dir is not None
+        item["disk_mb"] = dir_size_mb(local_dir) if local_dir else 0.0
+        item["advice"] = model_hardware_advice(float(m["min_vram_gb"]), bool(m["cpu_friendly"]), hw)
+        out.append(item)
+    return out
+
+
+def clear_whisper_cache() -> None:
     with _MODEL_LOCK:
-        if size in _MODEL_CACHE:
-            return _MODEL_CACHE[size]
+        _MODEL_CACHE.clear()
+
+
+def uninstall_whisper_model(model_size: str) -> dict[str, Any]:
+    meta = WHISPER_BY_ID.get(model_size)
+    if not meta:
+        return {"ok": False, "error": f"未知 Whisper 模型：{model_size}"}
+    with _MODEL_LOCK:
+        for k in list(_MODEL_CACHE.keys()):
+            if k.startswith(f"{model_size}:") or k == model_size:
+                _MODEL_CACHE.pop(k, None)
+    root = whisper_models_dir()
+    direct = root / "local" / model_size
+    if direct.exists():
+        shutil.rmtree(direct, ignore_errors=True)
+    repo_slug = "models--" + meta["repo_id"].replace("/", "--")
+    hf_dir = root / repo_slug
+    if hf_dir.exists():
+        shutil.rmtree(hf_dir, ignore_errors=True)
+    return {"ok": True}
+
+
+def deploy_whisper_model(
+    model_size: str,
+    device_pref: str = "auto",
+    mirror_pref: str = "auto",
+    proxy: str = "",
+    job_id: str = "",
+    cancel_ev: threading.Event | None = None,
+    progress_cb: Callable[[dict[str, Any]], None] | None = None,
+) -> dict[str, Any]:
+    """One-click download & deploy a Whisper model (plus CUDA 12 / cuDNN 9 DLLs on NVIDIA RTX 40/50 GPUs)."""
+    meta = WHISPER_BY_ID.get(model_size)
+    if not meta:
+        return {"ok": False, "error": f"未知 Whisper 模型：{model_size}"}
+
+    hw = detect_hardware(device_pref)
+    need_cuda_libs = bool(hw.get("needs_whisper_cuda_libs"))
+    stages = [
+        "检测硬件环境与下载源",
+        *(["配置 RTX/CUDA 12 & cuDNN 9 加速库"] if need_cuda_libs else []),
+        f"下载 {meta['label'].split('（')[0]} 权重 (~{meta['size_mb']}MB)",
+        "校验模型就绪状态",
+    ]
+
+    def emit(stage_idx: int, pct: int, msg: str, log: str = "", dl_mb: float = 0.0, tot_mb: float = 0.0, spd: float = 0.0) -> None:
+        if progress_cb:
+            progress_cb(
+                {
+                    "job_id": job_id,
+                    "target_type": "whisper",
+                    "target_id": model_size,
+                    "stage_index": stage_idx,
+                    "stages": stages,
+                    "percent": max(0, min(100, int(pct))),
+                    "message": msg,
+                    "detail_log": log,
+                    "downloaded_mb": round(dl_mb, 1),
+                    "total_mb": round(tot_mb, 1),
+                    "speed_mbps": round(spd, 2),
+                }
+            )
+
+    try:
+        emit(0, 4, f"正在检测算力：{hw['summary']}", log=hw["summary"])
+        endpoints = resolve_endpoints(mirror_pref=mirror_pref, proxy=proxy)
+        emit(0, 8, f"已选择下载源：{endpoints['label']}", log=f"HF={endpoints['hf_endpoint']}")
+
+        stage_cur = 1
+        if need_cuda_libs:
+            emit(stage_cur, 12, "检测到 NVIDIA 显卡，正在准备 CUDA 12 / cuDNN 9 加速库...", log="配置 nvidia-cublas-cu12 + nvidia-cudnn-cu12")
+            ensure_whisper_cuda_libs(
+                endpoints=endpoints,
+                job_id=job_id or f"whisper_{model_size}",
+                proxy=proxy,
+                cancel_ev=cancel_ev,
+                log_cb=lambda ln: emit(stage_cur, 20, "正在配置 CUDA 加速库...", log=ln),
+            )
+            stage_cur += 1
+
+        # Download Whisper weights directly into local/<model_size>
+        local_dir = whisper_models_dir() / "local" / model_size
+        base_pct = 26 if need_cuda_libs else 12
+        span_pct = 92 - base_pct
+        emit(stage_cur, base_pct, f"开始下载 Whisper {model_size} 权重（支持断点续传）...")
+
+        def on_dl(done_b: int, tot_b: int, spd_mb: float, desc: str) -> None:
+            frac = (done_b / max(1, tot_b)) if tot_b > 0 else 0.0
+            pct = base_pct + int(frac * span_pct)
+            dm = done_b / (1024 * 1024)
+            tm = tot_b / (1024 * 1024)
+            msg = f"正在下载 {desc} ({dm:.1f}/{tm:.1f} MB · {spd_mb:.1f} MB/s)" if spd_mb > 0 else f"正在下载 {desc}"
+            emit(stage_cur, pct, msg, log=desc, dl_mb=dm, tot_mb=tm, spd=spd_mb)
+
+        download_hf_files(
+            repo_id=meta["repo_id"],
+            local_dir=local_dir,
+            hf_endpoint=endpoints["hf_endpoint"],
+            proxy=proxy,
+            cancel_ev=cancel_ev,
+            progress_cb=on_dl,
+        )
+
+        stage_cur += 1
+        emit(stage_cur, 95, "正在校验模型文件完整性...")
+        if not (local_dir / "model.bin").is_file():
+            raise RuntimeError("模型权重 model.bin 校验失败")
+        clear_whisper_cache()
+        emit(stage_cur, 100, f"Whisper {model_size} 部署完成，现已可直接使用！")
+        return {"ok": True, "model_id": model_size, "local_dir": str(local_dir), "hardware": hw}
+    except DeployCancelled as e:
+        return {"ok": False, "cancelled": True, "error": str(e)}
+    except Exception as e:
+        return {"ok": False, "error": f"部署 Whisper ({model_size}) 失败：{e}"}
+
+
+def _load_whisper_model(model_size: str, proxy: str = "", device_pref: str = "auto"):
+    size = model_size if model_size in WHISPER_BY_ID else "base"
+    hw = detect_hardware(device_pref)
+    cache_key = f"{size}:{hw['whisper_device']}:{hw['whisper_compute_type']}"
+    with _MODEL_LOCK:
+        if cache_key in _MODEL_CACHE:
+            return _MODEL_CACHE[cache_key]
 
         # faster_whisper/audio.py imports `av` at module top-level, but we decode audio via FFmpeg + wave
         # into float32 numpy arrays and never call decode_audio; stub `av` cleanly in frozen builds.
@@ -198,17 +411,36 @@ def _load_whisper_model(model_size: str, proxy: str = ""):
         from faster_whisper import WhisperModel
 
         os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
+        local_dir = resolve_local_whisper_dir(size)
+        model_ref = str(local_dir) if local_dir else size
+        threads = max(2, min(8, os.cpu_count() or 4))
+
+        # 1. Try hardware-optimal CUDA path first on NVIDIA GPUs (RTX 50 uses float16 to avoid sm_120 INT8 bug)
+        if hw["use_cuda"]:
+            register_whisper_cuda_dlls()
+            try:
+                model = WhisperModel(
+                    model_ref,
+                    device="cuda",
+                    compute_type=hw["whisper_compute_type"],
+                    download_root=str(whisper_models_dir()),
+                    local_files_only=(local_dir is not None),
+                )
+                _MODEL_CACHE[cache_key] = model
+                return model
+            except Exception:
+                # Gracefully fall back to CPU int8 so transcription never fails due to missing CUDA DLLs
+                pass
+
+        # 2. CPU int8 path (with HF -> hf-mirror auto-fallback if not already downloaded locally)
         old_env = {k: os.environ.get(k) for k in ("HTTP_PROXY", "HTTPS_PROXY", "HF_ENDPOINT")}
         if proxy and proxy.strip():
             os.environ["HTTP_PROXY"] = proxy.strip()
             os.environ["HTTPS_PROXY"] = proxy.strip()
 
         models_root = str(whisper_models_dir())
-        threads = max(2, min(8, os.cpu_count() or 4))
         last_err: Exception | None = None
-
-        # Try default HuggingFace first; if unreachable, automatically retry with hf-mirror.com
-        endpoints = [old_env.get("HF_ENDPOINT") or "", "https://hf-mirror.com"]
+        endpoints = [""] if local_dir is not None else [old_env.get("HF_ENDPOINT") or "", "https://hf-mirror.com"]
         try:
             for ep in endpoints:
                 if ep:
@@ -217,13 +449,14 @@ def _load_whisper_model(model_size: str, proxy: str = ""):
                     del os.environ["HF_ENDPOINT"]
                 try:
                     model = WhisperModel(
-                        size,
+                        model_ref,
                         device="cpu",
                         compute_type="int8",
                         cpu_threads=threads,
                         download_root=models_root,
+                        local_files_only=(local_dir is not None),
                     )
-                    _MODEL_CACHE[size] = model
+                    _MODEL_CACHE[cache_key] = model
                     return model
                 except Exception as e:
                     last_err = e
@@ -361,13 +594,14 @@ def detect_media_language(
     ffmpeg_bin: str = "",
     model_size: str = "base",
     proxy: str = "",
+    device_pref: str = "auto",
 ) -> dict[str, Any]:
     """Fast local language detection on the first 45s of media audio using Whisper."""
     vp = Path(media_filepath)
     if not vp.is_file():
         return {"ok": False, "error": f"媒体文件不存在：{vp}"}
     try:
-        model = _load_whisper_model(model_size, proxy=proxy)
+        model = _load_whisper_model(model_size, proxy=proxy, device_pref=device_pref)
     except Exception as e:
         return {"ok": False, "error": str(e)}
 
@@ -418,6 +652,7 @@ def transcribe_video_to_srt(
     language: str | None = None,
     out_srt: str | Path | None = None,
     on_progress: Callable[[int, str], None] | None = None,
+    device_pref: str = "auto",
 ) -> dict[str, Any]:
     """Generate a timestamped .srt subtitle file from any video/audio via local faster-whisper."""
     vp = Path(video_filepath)
@@ -428,7 +663,7 @@ def transcribe_video_to_srt(
         on_progress(4, f"正在加载本地 AI 语音模型 ({model_size})（首次使用会自动下载模型）...")
 
     try:
-        model = _load_whisper_model(model_size, proxy=proxy)
+        model = _load_whisper_model(model_size, proxy=proxy, device_pref=device_pref)
     except Exception as e:
         return {"ok": False, "error": str(e)}
 

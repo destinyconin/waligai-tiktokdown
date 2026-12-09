@@ -966,6 +966,7 @@ class DownloadEngine:
                 proxy=self.settings.proxy,
                 context_hint=task.title,
                 on_progress=on_asr_prog,
+                device_pref=self.settings.ai_compute_device,
             )
             if asr.get("ok"):
                 src_sub = Path(asr["output_path"])

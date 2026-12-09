@@ -99,7 +99,9 @@ class Settings:
     embed_subs: bool = True
     sub_embed_mode: str = "hard"  # "hard" | "soft" | "none"
     ai_generate_subs: bool = True
-    whisper_model: str = "base"  # "tiny" | "base" | "small" | "medium"
+    whisper_model: str = "base"  # "tiny" | "base" | "small" | "medium" | "large-v3-turbo" | "large-v3"
+    ai_compute_device: str = "auto"  # "auto" | "cuda" | "cpu"
+    ai_mirror: str = "auto"  # "auto" | "hf_mirror" | "official"
     sub_langs: str = "zh.*,en.*,ja.*,ko.*"
     translate_subs: bool = False
     translate_target_lang: str = "zh-CN"

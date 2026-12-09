@@ -21,6 +21,22 @@ from typing import Any, Callable
 
 import numpy as np
 
+from .hardware import detect_hardware, model_hardware_advice
+from .runtime_manager import (
+    GPT_SOVITS_VERSION_FILES,
+    WORKER_POOL,
+    DeployCancelled,
+    dir_size_mb,
+    download_hf_files,
+    engine_models_dir,
+    engine_repo_dir,
+    ensure_engine_env,
+    is_gptsovits_version_ready,
+    is_indextts_version_ready,
+    is_qwen3_model_ready,
+    resolve_endpoints,
+    uninstall_engine_model,
+)
 from .storage import app_data_dir
 from .studio_export import extract_waveform_peaks
 from .subtitles import transcribe_video_to_srt
@@ -39,82 +55,416 @@ UVR_URL = (
     "UVR_MDXNET_9482.onnx"
 )
 
-# Multi-tier voice cloning engines selectable in the Studio UI
+QWEN3_CUSTOM_SPEAKERS: list[dict[str, str]] = [
+    {"id": "Vivian", "label": "Vivian（明亮利落女声 · 中文）"},
+    {"id": "Serena", "label": "Serena（温暖柔和女声 · 中文）"},
+    {"id": "Uncle_Fu", "label": "Uncle_Fu（低沉磁性大叔 · 中文）"},
+    {"id": "Dylan", "label": "Dylan（京味爽朗青年 · 中文）"},
+    {"id": "Eric", "label": "Eric（川味幽默男声 · 中文）"},
+    {"id": "Ryan", "label": "Ryan（节奏感活力男声 · 英文）"},
+    {"id": "Aiden", "label": "Aiden（阳光美式男声 · 英文）"},
+    {"id": "Ono_Anna", "label": "Ono_Anna（灵动俏皮女声 · 日文）"},
+    {"id": "Sohee", "label": "Sohee（温柔感性女声 · 韩文）"},
+]
+
+# Multi-engine, full-version voice cloning & expressive TTS catalog
 VOICE_CLONE_MODELS: list[dict[str, Any]] = [
-    {
-        "id": "zipvoice_base",
-        "label": "ZipVoice 原版高精度 FP32（中英 · 16步 · 语气更丰富，推荐）",
-        "kind": "local_zipvoice",
-        "dir_name": "sherpa-onnx-zipvoice-zh-en-emilia",
-        "tar_url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/sherpa-onnx-zipvoice-zh-en-emilia.tar.bz2",
-        "size_mb": 635,
-        "default_steps": 16,
-        "default_guidance": 1.0,
-        "needs_vocos": True,
-        "desc": "非蒸馏完整原版模型，音色还原度与自然语调起伏最高（首次约下载 635MB）",
-    },
-    {
-        "id": "zipvoice_distill_fp32",
-        "label": "ZipVoice 蒸馏高清 FP32（中英 · 8步 · 清晰均衡）",
-        "kind": "local_zipvoice",
-        "dir_name": "sherpa-onnx-zipvoice-distill-fp32-zh-en-emilia",
-        "tar_url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/sherpa-onnx-zipvoice-distill-fp32-zh-en-emilia.tar.bz2",
-        "size_mb": 478,
-        "default_steps": 8,
-        "default_guidance": 3.0,
-        "needs_vocos": True,
-        "desc": "未量化 FP32 蒸馏模型，比 INT8 更清晰自然，速度比原版快 2 倍（约 478MB）",
-    },
+    # --- Group 1: Lightweight Built-in ONNX (Zero GPU required, ultra-fast on CPU) ---
     {
         "id": "zipvoice_distill_int8",
+        "group": "轻量离线（开箱即用 · 无显卡极速）",
+        "engine": "sherpa_onnx",
         "label": "ZipVoice 轻量 INT8（中英 · 8步 · 极速省内存）",
         "kind": "local_zipvoice",
         "dir_name": "sherpa-onnx-zipvoice-distill-int8-zh-en-emilia",
         "tar_url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/sherpa-onnx-zipvoice-distill-int8-zh-en-emilia.tar.bz2",
         "size_mb": 109,
+        "min_vram_gb": 0.0,
+        "cpu_friendly": True,
         "default_steps": 8,
         "default_guidance": 3.0,
         "needs_vocos": True,
-        "desc": "体积最小、CPU 最快（109MB），已调优 8 步与 CFG=3.0 提升吐字清晰度",
+        "needs_ref_voice": True,
+        "supports_instruct": False,
+        "desc": "体积最小、纯 CPU 极速（109MB），免额外环境，已调优 8 步 + CFG 3.0",
+    },
+    {
+        "id": "zipvoice_distill_fp32",
+        "group": "轻量离线（开箱即用 · 无显卡极速）",
+        "engine": "sherpa_onnx",
+        "label": "ZipVoice 蒸馏高清 FP32（中英 · 8步 · 清晰均衡）",
+        "kind": "local_zipvoice",
+        "dir_name": "sherpa-onnx-zipvoice-distill-fp32-zh-en-emilia",
+        "tar_url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/sherpa-onnx-zipvoice-distill-fp32-zh-en-emilia.tar.bz2",
+        "size_mb": 478,
+        "min_vram_gb": 0.0,
+        "cpu_friendly": True,
+        "default_steps": 8,
+        "default_guidance": 3.0,
+        "needs_vocos": True,
+        "needs_ref_voice": True,
+        "supports_instruct": False,
+        "desc": "未量化 FP32 蒸馏模型，吐字比 INT8 更细腻清晰（478MB）",
+    },
+    {
+        "id": "zipvoice_base",
+        "group": "轻量离线（开箱即用 · 无显卡极速）",
+        "engine": "sherpa_onnx",
+        "label": "ZipVoice 原版高精度 FP32（中英 · 16步 · 语调自然）",
+        "kind": "local_zipvoice",
+        "dir_name": "sherpa-onnx-zipvoice-zh-en-emilia",
+        "tar_url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/sherpa-onnx-zipvoice-zh-en-emilia.tar.bz2",
+        "size_mb": 635,
+        "min_vram_gb": 0.0,
+        "cpu_friendly": True,
+        "default_steps": 16,
+        "default_guidance": 1.0,
+        "needs_vocos": True,
+        "needs_ref_voice": True,
+        "supports_instruct": False,
+        "desc": "非蒸馏完整原版模型，纯 CPU 下音色还原度与语调起伏最佳（635MB）",
     },
     {
         "id": "pocket_tts",
-        "label": "Pocket TTS 零样本高精度（英文 · Kyutai · 富有表现力）",
+        "group": "轻量离线（开箱即用 · 无显卡极速）",
+        "engine": "sherpa_onnx",
+        "label": "Pocket TTS（Kyutai · 英文高表现力）",
         "kind": "local_pocket",
         "dir_name": "sherpa-onnx-pocket-tts-2026-01-26",
         "tar_url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/sherpa-onnx-pocket-tts-2026-01-26.tar.bz2",
         "size_mb": 168,
+        "min_vram_gb": 0.0,
+        "cpu_friendly": True,
         "default_steps": 6,
         "default_guidance": 1.0,
         "needs_vocos": False,
-        "desc": "Kyutai 开源英文零样本克隆，英文语调与情绪极自然（约 168MB）",
+        "needs_ref_voice": True,
+        "supports_instruct": False,
+        "desc": "Kyutai 开源英文零样本克隆，英文语调与停顿极富表现力（168MB）",
+    },
+    # --- Group 2: bilibili / GPT-SoVITS (All Official Versions: V5 Turbo / V5 Dev / V4 / V3 / V2ProPlus / V2Pro / V2) ---
+    {
+        "id": "gptsovits_v5turbo",
+        "group": "bilibili / GPT-SoVITS（一键全自动部署）",
+        "engine": "gpt_sovits",
+        "version": "v5turbo",
+        "label": "GPT-SoVITS V5 Turbo（最新4步极速 · 零样本高还原，推荐）",
+        "kind": "managed_gptsovits",
+        "repo_id": "lj1995/GPT-SoVITS",
+        "size_mb": 2450,
+        "min_vram_gb": 4.0,
+        "cpu_friendly": True,
+        "default_steps": 4,
+        "default_guidance": 1.0,
+        "needs_ref_voice": True,
+        "supports_instruct": False,
+        "desc": "GPT-SoVITS 最新 V5 Turbo，仅 4 步采样极速生成 48kHz 高拟真语音，免微调音色极似，CPU/RTX 40/50 均推荐",
     },
     {
-        "id": "cosyvoice_api",
-        "label": "CosyVoice2 / 3 开源服务（中文情感与方言指令最强 · API）",
-        "kind": "api_cosyvoice",
-        "default_url": "http://127.0.0.1:50000",
+        "id": "gptsovits_v5dev",
+        "group": "bilibili / GPT-SoVITS（一键全自动部署）",
+        "engine": "gpt_sovits",
+        "version": "v5dev",
+        "label": "GPT-SoVITS V5 Dev（最新32步满血高精度 · 旗舰拟真）",
+        "kind": "managed_gptsovits",
+        "repo_id": "lj1995/GPT-SoVITS",
+        "size_mb": 2450,
+        "min_vram_gb": 6.0,
+        "cpu_friendly": False,
+        "default_steps": 32,
+        "default_guidance": 1.3,
+        "needs_ref_voice": True,
+        "supports_instruct": False,
+        "desc": "GPT-SoVITS V5 完整 32 步满血版，超高音色相似度与细腻感情起伏，推荐 RTX 40/50 系显卡",
+    },
+    {
+        "id": "gptsovits_v4",
+        "group": "bilibili / GPT-SoVITS（一键全自动部署）",
+        "engine": "gpt_sovits",
+        "version": "v4",
+        "label": "GPT-SoVITS V4（原生 48kHz 清晰人声 · 无金属音）",
+        "kind": "managed_gptsovits",
+        "repo_id": "lj1995/GPT-SoVITS",
+        "size_mb": 2520,
+        "min_vram_gb": 6.0,
+        "cpu_friendly": False,
+        "default_steps": 16,
+        "default_guidance": 1.0,
+        "needs_ref_voice": True,
+        "supports_instruct": False,
+        "desc": "修复 V3 金属杂音，原生 48kHz 声码器，声音清亮通透",
+    },
+    {
+        "id": "gptsovits_v3",
+        "group": "bilibili / GPT-SoVITS（一键全自动部署）",
+        "engine": "gpt_sovits",
+        "version": "v3",
+        "label": "GPT-SoVITS V3（经典强情感底模 · BigVGAN 24kHz）",
+        "kind": "managed_gptsovits",
+        "repo_id": "lj1995/GPT-SoVITS",
+        "size_mb": 3150,
+        "min_vram_gb": 6.0,
+        "cpu_friendly": False,
+        "default_steps": 16,
+        "default_guidance": 1.0,
+        "needs_ref_voice": True,
+        "supports_instruct": False,
+        "desc": "经典 V3 强情感基础模型，自然流畅、少漏字重复",
+    },
+    {
+        "id": "gptsovits_v2proplus",
+        "group": "bilibili / GPT-SoVITS（一键全自动部署）",
+        "engine": "gpt_sovits",
+        "version": "v2ProPlus",
+        "label": "GPT-SoVITS V2 Pro Plus（高音色相似 · 低显存/CPU 友好）",
+        "kind": "managed_gptsovits",
+        "repo_id": "lj1995/GPT-SoVITS",
+        "size_mb": 2280,
+        "min_vram_gb": 4.0,
+        "cpu_friendly": True,
+        "default_steps": 8,
+        "default_guidance": 1.0,
+        "needs_ref_voice": True,
+        "supports_instruct": False,
+        "desc": "融合声纹增强与低硬件门槛，无显卡或低显存电脑也能稳定出好音色",
+    },
+    {
+        "id": "gptsovits_v2pro",
+        "group": "bilibili / GPT-SoVITS（一键全自动部署）",
+        "engine": "gpt_sovits",
+        "version": "v2Pro",
+        "label": "GPT-SoVITS V2 Pro（高速轻量 · 音色增强）",
+        "kind": "managed_gptsovits",
+        "repo_id": "lj1995/GPT-SoVITS",
+        "size_mb": 2240,
+        "min_vram_gb": 4.0,
+        "cpu_friendly": True,
+        "default_steps": 8,
+        "default_guidance": 1.0,
+        "needs_ref_voice": True,
+        "supports_instruct": False,
+        "desc": "兼具 V2 的高速低耗与更强说话人相似度",
+    },
+    {
+        "id": "gptsovits_v2",
+        "group": "bilibili / GPT-SoVITS（一键全自动部署）",
+        "engine": "gpt_sovits",
+        "version": "v2",
+        "label": "GPT-SoVITS V2（经典 5000h 多语种 · 最省资源）",
+        "kind": "managed_gptsovits",
+        "repo_id": "lj1995/GPT-SoVITS",
+        "size_mb": 2150,
+        "min_vram_gb": 4.0,
+        "cpu_friendly": True,
+        "default_steps": 8,
+        "default_guidance": 1.0,
+        "needs_ref_voice": True,
+        "supports_instruct": False,
+        "desc": "支持中/英/日/韩/粤五语种，推理极快、最省显存与内存",
+    },
+    # --- Group 3: Bilibili IndexTTS (v2.5 / v2.0 / v1.5 / v1.0) ---
+    {
+        "id": "indextts_2_5",
+        "group": "B站 IndexTTS（一键全自动部署 · 情感与时长可控）",
+        "engine": "indextts",
+        "version": "2.5",
+        "label": "IndexTTS 2.5（最新 · 25Hz快推理 · 中英日西阿 · 强情感控制）",
+        "kind": "managed_indextts",
+        "repo_id": "IndexTeam/IndexTTS-2.5",
+        "size_mb": 4280,
+        "min_vram_gb": 6.0,
+        "cpu_friendly": False,
         "default_steps": 10,
         "default_guidance": 1.0,
-        "desc": "连接本机或局域网部署的阿里 FunAudioLLM CosyVoice2/3，支持自然语言情感指令控制语气",
+        "needs_ref_voice": True,
+        "supports_instruct": True,
+        "desc": "B站最新工业级 IndexTTS 2.5，支持自然语言情绪引导、精准时长控制与拼音纠音，RTX 40/50 体验极佳",
+    },
+    {
+        "id": "indextts_2_0",
+        "group": "B站 IndexTTS（一键全自动部署 · 情感与时长可控）",
+        "engine": "indextts",
+        "version": "2.0",
+        "label": "IndexTTS 2.0（8维情感解耦 · 音色与情绪独立控制）",
+        "kind": "managed_indextts",
+        "repo_id": "IndexTeam/IndexTTS-2",
+        "size_mb": 4690,
+        "min_vram_gb": 8.0,
+        "cpu_friendly": False,
+        "default_steps": 10,
+        "default_guidance": 1.0,
+        "needs_ref_voice": True,
+        "supports_instruct": True,
+        "desc": "将说话人音色与情感表达解耦，支持文本情感描述与 8 维情绪权重控制",
+    },
+    {
+        "id": "indextts_1_5",
+        "group": "B站 IndexTTS（一键全自动部署 · 情感与时长可控）",
+        "engine": "indextts",
+        "version": "1.5",
+        "label": "IndexTTS 1.5（中英高稳定性 · 轻量版）",
+        "kind": "managed_indextts",
+        "repo_id": "IndexTeam/IndexTTS-1.5",
+        "size_mb": 3600,
+        "min_vram_gb": 6.0,
+        "cpu_friendly": False,
+        "default_steps": 10,
+        "default_guidance": 1.0,
+        "needs_ref_voice": True,
+        "supports_instruct": False,
+        "desc": "中英文朗读极其稳定、吐字清晰，显存占用低于 2.0",
+    },
+    {
+        "id": "indextts_1_0",
+        "group": "B站 IndexTTS（一键全自动部署 · 情感与时长可控）",
+        "engine": "indextts",
+        "version": "1.0",
+        "label": "IndexTTS 1.0（初代经典零样本）",
+        "kind": "managed_indextts",
+        "repo_id": "IndexTeam/Index-TTS",
+        "size_mb": 3100,
+        "min_vram_gb": 6.0,
+        "cpu_friendly": False,
+        "default_steps": 10,
+        "default_guidance": 1.0,
+        "needs_ref_voice": True,
+        "supports_instruct": False,
+        "desc": "IndexTTS 初代经典零样本克隆版本（3.1GB）",
+    },
+    # --- Group 4: Alibaba Qwen3-TTS (0.6B/1.7B Base, CustomVoice, VoiceDesign) ---
+    {
+        "id": "qwen3_0_6b_base",
+        "group": "阿里通义 Qwen3-TTS（一键全自动部署 · 10语种）",
+        "engine": "qwen3_tts",
+        "variant": "base",
+        "label": "Qwen3-TTS 0.6B Base（轻量3秒克隆 · 1.8GB · CPU/低显存推荐）",
+        "kind": "managed_qwen3",
+        "repo_id": "Qwen/Qwen3-TTS-12Hz-0.6B-Base",
+        "size_mb": 1830,
+        "min_vram_gb": 4.0,
+        "cpu_friendly": True,
+        "default_steps": 10,
+        "default_guidance": 1.0,
+        "needs_ref_voice": True,
+        "supports_instruct": False,
+        "desc": "阿里通义轻量 0.6B 零样本克隆，3 秒音频即可高自然度克隆中/英/日/韩等 10 语种，无显卡也能跑",
+    },
+    {
+        "id": "qwen3_1_7b_base",
+        "group": "阿里通义 Qwen3-TTS（一键全自动部署 · 10语种）",
+        "engine": "qwen3_tts",
+        "variant": "base",
+        "label": "Qwen3-TTS 1.7B Base（旗舰3秒克隆 · 3.9GB · 极富情感）",
+        "kind": "managed_qwen3",
+        "repo_id": "Qwen/Qwen3-TTS-12Hz-1.7B-Base",
+        "size_mb": 3860,
+        "min_vram_gb": 8.0,
+        "cpu_friendly": False,
+        "default_steps": 10,
+        "default_guidance": 1.0,
+        "needs_ref_voice": True,
+        "supports_instruct": False,
+        "desc": "Qwen3-TTS 旗舰 1.7B 零样本克隆，上下文理解与语调情绪表现力行业顶尖，推荐 RTX 40/50 显卡",
+    },
+    {
+        "id": "qwen3_0_6b_custom",
+        "group": "阿里通义 Qwen3-TTS（一键全自动部署 · 10语种）",
+        "engine": "qwen3_tts",
+        "variant": "custom",
+        "label": "Qwen3-TTS 0.6B CustomVoice（内置主播音色 + 情感指令 · 1.8GB）",
+        "kind": "managed_qwen3",
+        "repo_id": "Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice",
+        "size_mb": 1820,
+        "min_vram_gb": 4.0,
+        "cpu_friendly": True,
+        "default_steps": 10,
+        "default_guidance": 1.0,
+        "needs_ref_voice": False,
+        "supports_instruct": True,
+        "desc": "无需上传参考语音！内置 9 种精选多语种主播音色，支持自然语言情感指令控制语气",
+    },
+    {
+        "id": "qwen3_1_7b_custom",
+        "group": "阿里通义 Qwen3-TTS（一键全自动部署 · 10语种）",
+        "engine": "qwen3_tts",
+        "variant": "custom",
+        "label": "Qwen3-TTS 1.7B CustomVoice（旗舰内置音色 + 细腻指令 · 3.8GB）",
+        "kind": "managed_qwen3",
+        "repo_id": "Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice",
+        "size_mb": 3840,
+        "min_vram_gb": 8.0,
+        "cpu_friendly": False,
+        "default_steps": 10,
+        "default_guidance": 1.0,
+        "needs_ref_voice": False,
+        "supports_instruct": True,
+        "desc": "旗舰 1.7B 精选内置音色版，对情绪指令（如「激动带货」「低声耳语」「悲伤哽咽」）响应极其细腻",
+    },
+    {
+        "id": "qwen3_1_7b_design",
+        "group": "阿里通义 Qwen3-TTS（一键全自动部署 · 10语种）",
+        "engine": "qwen3_tts",
+        "variant": "design",
+        "label": "Qwen3-TTS 1.7B VoiceDesign（文字自由捏声线 + 情感 · 3.8GB）",
+        "kind": "managed_qwen3",
+        "repo_id": "Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign",
+        "size_mb": 3840,
+        "min_vram_gb": 8.0,
+        "cpu_friendly": False,
+        "default_steps": 10,
+        "default_guidance": 1.0,
+        "needs_ref_voice": False,
+        "supports_instruct": True,
+        "desc": "无需参考音频！直接用文字描述想要的声线（如「30岁温柔知性女播音，略带笑意」），凭空创造专属声音",
+    },
+    # --- Group 5: External Custom Open-Source API Connectors ---
+    {
+        "id": "cosyvoice_api",
+        "group": "外部自定义开源服务 API",
+        "engine": "api",
+        "label": "CosyVoice2 / 3 外部服务（指令情感 · API）",
+        "kind": "api_cosyvoice",
+        "default_url": "http://127.0.0.1:50000",
+        "size_mb": 0,
+        "min_vram_gb": 0.0,
+        "cpu_friendly": True,
+        "default_steps": 10,
+        "default_guidance": 1.0,
+        "needs_ref_voice": True,
+        "supports_instruct": True,
+        "desc": "连接你本机或局域网已部署的 CosyVoice2/3 FastAPI 服务",
     },
     {
         "id": "gptsovits_api",
-        "label": "GPT-SoVITS v2/v3 开源服务（高拟真中文配音 · API）",
+        "group": "外部自定义开源服务 API",
+        "engine": "api",
+        "label": "GPT-SoVITS 外部服务（api_v2 · API）",
         "kind": "api_gptsovits",
         "default_url": "http://127.0.0.1:9880",
+        "size_mb": 0,
+        "min_vram_gb": 0.0,
+        "cpu_friendly": True,
         "default_steps": 10,
         "default_guidance": 1.0,
-        "desc": "连接本机或远程 GPT-SoVITS api_v2 服务（默认 9880 端口），表现力极佳",
+        "needs_ref_voice": True,
+        "supports_instruct": False,
+        "desc": "连接你本机或局域网已启动的 GPT-SoVITS api_v2 服务（默认 9880 端口）",
     },
     {
         "id": "fish_api",
-        "label": "Fish-Speech / OpenAudio 开源服务（多语种强情感 · API）",
+        "group": "外部自定义开源服务 API",
+        "engine": "api",
+        "label": "Fish-Speech / OpenAudio 外部服务（API）",
         "kind": "api_fish",
         "default_url": "http://127.0.0.1:8080/v1/tts",
+        "size_mb": 0,
+        "min_vram_gb": 0.0,
+        "cpu_friendly": True,
         "default_steps": 10,
         "default_guidance": 1.0,
-        "desc": "连接 Fish-Speech 本地服务或 Fish Audio 云端 API（可填 API Key）",
+        "needs_ref_voice": True,
+        "supports_instruct": False,
+        "desc": "连接 Fish-Speech 本地服务或 Fish Audio 云端 API（支持 API Key）",
     },
 ]
 
@@ -213,24 +563,211 @@ def _resolve_pocket_files() -> dict[str, str] | None:
     return None
 
 
-def is_voice_model_ready(model_id: str) -> bool:
+def is_voice_model_ready(model_id: str, desired_torch_tag: str | None = None) -> bool:
     spec = VOICE_MODEL_BY_ID.get(model_id)
     if not spec:
         return False
-    if spec["kind"] == "local_zipvoice":
+    kind = spec["kind"]
+    if kind == "local_zipvoice":
         return _resolve_zipvoice_files(model_id) is not None
-    if spec["kind"] == "local_pocket":
+    if kind == "local_pocket":
         return _resolve_pocket_files() is not None
+    if kind == "managed_gptsovits":
+        return is_gptsovits_version_ready(spec["version"], desired_torch_tag=desired_torch_tag)
+    if kind == "managed_indextts":
+        return is_indextts_version_ready(spec["version"], desired_torch_tag=desired_torch_tag)
+    if kind == "managed_qwen3":
+        return is_qwen3_model_ready(spec["id"], desired_torch_tag=desired_torch_tag)
     return True  # API models don't require local download
 
 
-def get_voice_models_catalog() -> list[dict[str, Any]]:
+def get_voice_models_catalog(device_pref: str = "auto") -> list[dict[str, Any]]:
+    hw = detect_hardware(device_pref)
     out = []
     for m in VOICE_CLONE_MODELS:
         item = dict(m)
-        item["ready"] = is_voice_model_ready(m["id"])
+        item["ready"] = is_voice_model_ready(m["id"], desired_torch_tag=hw["torch_tag"] if m["kind"].startswith("managed_") else None)
+        item["advice"] = model_hardware_advice(float(m.get("min_vram_gb", 0.0)), bool(m.get("cpu_friendly", True)), hw)
         out.append(item)
     return out
+
+
+def deploy_voice_model(
+    model_id: str,
+    *,
+    device_pref: str = "auto",
+    mirror_pref: str = "auto",
+    proxy: str = "",
+    job_id: str = "",
+    cancel_ev: threading.Event | None = None,
+    progress_cb: Callable[[dict[str, Any]], None] | None = None,
+) -> dict[str, Any]:
+    """Unified zero-touch one-click deployment for ZipVoice, Pocket TTS, GPT-SoVITS (v2-v5), IndexTTS (1.0-2.5), and Qwen3-TTS."""
+    spec = VOICE_MODEL_BY_ID.get(model_id)
+    if not spec:
+        return {"ok": False, "error": f"未知的声音模型：{model_id}"}
+    kind = spec["kind"]
+    if kind.startswith("api_"):
+        return {"ok": True, "model_id": model_id, "message": "外部 API 模型无需本地部署"}
+
+    hw = detect_hardware(device_pref)
+    short_name = spec["label"].split("（")[0]
+
+    # Lightweight ONNX models (ZipVoice / Pocket TTS)
+    if kind in ("local_zipvoice", "local_pocket"):
+        stages = [f"下载 {short_name} 模型 (~{spec['size_mb']}MB)", "解压并校验 ONNX 模型"]
+
+        def emit_onnx(stage_idx: int, pct: int, msg: str, log: str = "") -> None:
+            if progress_cb:
+                progress_cb(
+                    {
+                        "job_id": job_id,
+                        "target_type": "voice",
+                        "target_id": model_id,
+                        "stage_index": stage_idx,
+                        "stages": stages,
+                        "percent": max(0, min(100, int(pct))),
+                        "message": msg,
+                        "detail_log": log,
+                    }
+                )
+
+        try:
+            emit_onnx(0, 4, f"开始下载 {short_name}...")
+            ensure_voice_model(
+                model_id,
+                proxy=proxy,
+                on_progress=lambda p, m: emit_onnx(1 if p >= 90 else 0, p, m, log=m),
+            )
+            emit_onnx(1, 100, f"{short_name} 已下载就绪，现可直接使用！")
+            return {"ok": True, "model_id": model_id, "hardware": hw}
+        except Exception as e:
+            return {"ok": False, "error": f"下载 {short_name} 失败：{e}"}
+
+    # Managed isolated Python engines (GPT-SoVITS / IndexTTS / Qwen3-TTS)
+    engine = spec["engine"]
+    stages = [
+        "检测硬件算力与加速下载源",
+        f"配置独立 Python 隔离环境 ({hw['torch_tag'].upper()})",
+        f"下载 {short_name} 权重 (~{spec['size_mb']}MB)",
+        "校验模型完整性与就绪状态",
+    ]
+
+    def emit(stage_idx: int, pct: int, msg: str, log: str = "", dl_mb: float = 0.0, tot_mb: float = 0.0, spd: float = 0.0) -> None:
+        if progress_cb:
+            progress_cb(
+                {
+                    "job_id": job_id,
+                    "target_type": "voice",
+                    "target_id": model_id,
+                    "stage_index": stage_idx,
+                    "stages": stages,
+                    "percent": max(0, min(100, int(pct))),
+                    "message": msg,
+                    "detail_log": log,
+                    "downloaded_mb": round(dl_mb, 1),
+                    "total_mb": round(tot_mb, 1),
+                    "speed_mbps": round(spd, 2),
+                }
+            )
+
+    try:
+        emit(0, 3, f"硬件检测：{hw['summary']}", log=hw["summary"])
+        endpoints = resolve_endpoints(mirror_pref=mirror_pref, proxy=proxy)
+        emit(0, 6, f"下载源：{endpoints['label']}", log=f"HF={endpoints['hf_endpoint']}")
+
+        # Stage 1: Provision isolated uv venv + PyTorch (cu128 / cu124 / cpu) + engine deps + source zip
+        emit(1, 10, f"正在配置 {engine} 独立运行环境（首次需安装 PyTorch {hw['torch_tag'].upper()}，后续切换版本免重复安装）...")
+        env_pct = [10]
+
+        def on_env_log(ln: str) -> None:
+            if env_pct[0] < 42:
+                env_pct[0] += 1
+            emit(1, env_pct[0], f"正在部署运行环境：{ln[:72]}", log=ln)
+
+        ensure_engine_env(
+            engine=engine,
+            hw=hw,
+            endpoints=endpoints,
+            job_id=job_id or f"voice_{model_id}",
+            proxy=proxy,
+            cancel_ev=cancel_ev,
+            log_cb=on_env_log,
+        )
+
+        # Stage 2: Download exact model weights for the chosen version
+        emit(2, 46, f"开始下载 {short_name} 模型权重（支持断点续传）...")
+
+        def on_dl(done_b: int, tot_b: int, spd_mb: float, desc: str) -> None:
+            frac = (done_b / max(1, tot_b)) if tot_b > 0 else 0.0
+            pct = 46 + int(frac * 48)
+            dm = done_b / (1024 * 1024)
+            tm = tot_b / (1024 * 1024)
+            msg = f"下载权重 {desc} ({dm:.1f}/{tm:.1f} MB · {spd_mb:.1f} MB/s)" if spd_mb > 0 else f"下载权重 {desc}"
+            emit(2, pct, msg, log=desc, dl_mb=dm, tot_mb=tm, spd=spd_mb)
+
+        if kind == "managed_gptsovits":
+            ver = spec["version"]
+            vspec = GPT_SOVITS_VERSION_FILES[ver]
+            pre_dir = engine_repo_dir("gpt_sovits") / "GPT_SoVITS" / "pretrained_models"
+            download_hf_files(
+                repo_id=spec["repo_id"],
+                local_dir=pre_dir,
+                hf_endpoint=endpoints["hf_endpoint"],
+                proxy=proxy,
+                allow_files=vspec["files"],
+                allow_prefixes=vspec["prefixes"],
+                cancel_ev=cancel_ev,
+                progress_cb=on_dl,
+            )
+        elif kind == "managed_indextts":
+            ver = spec["version"]
+            mdir = engine_models_dir("indextts") / f"v{ver}"
+            download_hf_files(
+                repo_id=spec["repo_id"],
+                local_dir=mdir,
+                hf_endpoint=endpoints["hf_endpoint"],
+                proxy=proxy,
+                cancel_ev=cancel_ev,
+                progress_cb=on_dl,
+            )
+        elif kind == "managed_qwen3":
+            mdir = engine_models_dir("qwen3_tts") / spec["id"]
+            download_hf_files(
+                repo_id=spec["repo_id"],
+                local_dir=mdir,
+                hf_endpoint=endpoints["hf_endpoint"],
+                proxy=proxy,
+                cancel_ev=cancel_ev,
+                progress_cb=on_dl,
+            )
+
+        # Stage 3: Verify ready
+        emit(3, 96, "正在校验环境与模型文件完整性...")
+        if not is_voice_model_ready(model_id, desired_torch_tag=hw["torch_tag"]):
+            raise RuntimeError("部署完成后自检未通过，部分权重文件可能未完整下载，请重试")
+
+        emit(3, 100, f"{short_name} 部署完成，现已可直接使用！")
+        return {"ok": True, "model_id": model_id, "hardware": hw}
+    except DeployCancelled as e:
+        return {"ok": False, "cancelled": True, "error": str(e)}
+    except Exception as e:
+        return {"ok": False, "error": f"部署 {short_name} 失败：{e}"}
+
+
+def uninstall_voice_model(model_id: str) -> dict[str, Any]:
+    spec = VOICE_MODEL_BY_ID.get(model_id)
+    if not spec:
+        return {"ok": False, "error": f"未知模型：{model_id}"}
+    kind = spec["kind"]
+    if kind in ("local_zipvoice", "local_pocket"):
+        d = sherpa_models_dir() / spec["dir_name"]
+        if d.exists():
+            shutil.rmtree(d, ignore_errors=True)
+        return {"ok": True}
+    if kind.startswith("managed_"):
+        return uninstall_engine_model(spec["engine"], spec["id"], spec.get("version", ""))
+    return {"ok": True}
 
 
 def get_studio_model_status() -> dict[str, Any]:
@@ -1037,35 +1574,132 @@ def synthesize_with_voice(
     guidance_scale: float | None = None,
     prosody_style: str = "auto",
     instruct_text: str = "",
+    speaker: str = "",
+    voice_design: str = "",
     api_url: str = "",
     api_key: str = "",
+    device_pref: str = "auto",
     proxy: str = "",
     ffmpeg_bin: str = "",
     on_progress: Callable[[int, str], None] | None = None,
 ) -> dict[str, Any]:
-    """Generate expressive cloned-voice speech WAV using the chosen precision model or external open-source API."""
+    """Generate expressive cloned/designed speech WAV across ZipVoice, GPT-SoVITS, IndexTTS, Qwen3-TTS, and APIs."""
     clean_text = (text or "").strip()
     if not clean_text:
         return {"ok": False, "error": "请输入需要合成的配音文字"}
 
-    profiles = list_voice_profiles()
-    prof = next((v for v in profiles if v.get("id") == voice_id), None)
-    if not prof:
-        return {"ok": False, "error": "请先选择或克隆保存一个音色"}
-
-    ref_wav = Path(prof["wav_path"])
-    if not ref_wav.is_file():
-        return {"ok": False, "error": "该音色的参考音频文件已丢失"}
-
     spec = VOICE_MODEL_BY_ID.get(model_id) or VOICE_MODEL_BY_ID["zipvoice_distill_int8"]
     model_id = spec["id"]
+    needs_ref = bool(spec.get("needs_ref_voice", True))
+
+    prof: dict[str, Any] | None = None
+    ref_wav: Path | None = None
+    if needs_ref:
+        profiles = list_voice_profiles()
+        prof = next((v for v in profiles if v.get("id") == voice_id), None)
+        if not prof:
+            return {"ok": False, "error": "请先选择或克隆保存一个参考音色"}
+        ref_wav = Path(prof["wav_path"])
+        if not ref_wav.is_file():
+            return {"ok": False, "error": "该音色的参考音频文件已丢失"}
+
     p_style = PROSODY_BY_ID.get(prosody_style) or PROSODY_STYLES[0]
     eff_instruct = (instruct_text or "").strip() or p_style["instruct"]
     eff_speed = max(0.6, min(1.8, float(speed or 1.0) * float(p_style["speed_mul"])))
+    voice_display_name = (
+        prof["name"]
+        if prof
+        else (f"Qwen3 · {speaker or 'Vivian'}" if spec.get("variant") == "custom" else "Qwen3 捏声线")
+    )
 
     try:
+        # --- Managed Local AI Engines (GPT-SoVITS V2~V5 / IndexTTS 1.0~2.5 / Qwen3-TTS 0.6B~1.7B) ---
+        if spec["kind"].startswith("managed_"):
+            hw = detect_hardware(device_pref)
+            if not is_voice_model_ready(model_id, desired_torch_tag=hw["torch_tag"]):
+                return {
+                    "ok": False,
+                    "needs_deploy": True,
+                    "model_id": model_id,
+                    "error": f"模型「{spec['label'].split('（')[0]}」尚未部署，请先完成一键自动部署",
+                }
+            short = spec["label"].split("（")[0]
+            if on_progress:
+                on_progress(18, f"正在启动 {short}（{hw['effective_device'].upper()}）并加载模型...")
+            out_wav = studio_cache_dir() / f"tts_{spec['engine']}_{int(time.time() * 1000)}.wav"
+
+            if spec["kind"] == "managed_qwen3":
+                wreq: dict[str, Any] = {
+                    "cmd": "synth",
+                    "model_dir": str(engine_models_dir("qwen3_tts") / spec["id"]),
+                    "variant": spec["variant"],
+                    "device": hw["effective_device"],
+                    "dtype": hw["torch_dtype"],
+                    "text": clean_text,
+                    "output_path": str(out_wav),
+                    "instruct_text": eff_instruct,
+                    "speaker": speaker or "Vivian",
+                    "voice_design": voice_design,
+                    "ref_audio": str(ref_wav) if ref_wav else "",
+                    "ref_text": str((prof or {}).get("prompt_text") or "").strip(),
+                }
+                res = WORKER_POOL.request("qwen3_tts", wreq)
+            elif spec["kind"] == "managed_indextts":
+                assert ref_wav is not None
+                wreq = {
+                    "cmd": "synth",
+                    "repo_dir": str(engine_repo_dir("indextts")),
+                    "model_dir": str(engine_models_dir("indextts") / f"v{spec['version']}"),
+                    "version": spec["version"],
+                    "device": hw["effective_device"],
+                    "ref_audio": str(ref_wav),
+                    "text": clean_text,
+                    "output_path": str(out_wav),
+                    "prosody_style": prosody_style,
+                    "instruct_text": eff_instruct,
+                    "speed": eff_speed,
+                }
+                res = WORKER_POOL.request("indextts", wreq)
+            else:
+                # managed_gptsovits
+                assert ref_wav is not None
+                wreq = {
+                    "cmd": "synth",
+                    "repo_dir": str(engine_repo_dir("gpt_sovits")),
+                    "version": spec["version"],
+                    "device": hw["effective_device"],
+                    "ref_audio": str(ref_wav),
+                    "ref_text": str((prof or {}).get("prompt_text") or "").strip(),
+                    "prompt_lang": str((prof or {}).get("language") or "zh"),
+                    "text": clean_text,
+                    "output_path": str(out_wav),
+                    "speed": eff_speed,
+                    "sample_steps": int(num_steps) if num_steps else int(spec.get("default_steps", 4)),
+                }
+                res = WORKER_POOL.request("gpt_sovits", wreq)
+
+            if not res.get("ok") or not out_wav.is_file():
+                return {"ok": False, "error": res.get("error") or f"{short} 合成失败"}
+            dur = round(float(res.get("duration") or _wav_duration(out_wav)), 3)
+            out_sr = int(res.get("sample_rate") or 24000)
+            peaks = extract_waveform_peaks(out_wav, ffmpeg_bin, 64) if ffmpeg_bin else []
+            if on_progress:
+                on_progress(100, f"{short} 合成完成（{dur:.1f}s）")
+            return {
+                "ok": True,
+                "path": str(out_wav),
+                "duration": dur,
+                "sample_rate": out_sr,
+                "voice_id": voice_id or spec["id"],
+                "voice_name": voice_display_name,
+                "model_id": model_id,
+                "text": clean_text,
+                "peaks": peaks,
+            }
+
         # --- External Expressive Open-Source APIs (CosyVoice2/3, GPT-SoVITS, Fish-Speech) ---
         if spec["kind"].startswith("api_"):
+            assert ref_wav is not None and prof is not None
             if on_progress:
                 on_progress(25, f"正在调用 {spec['label'].split('（')[0]} 合成高表现力克隆语音...")
             out_wav, out_sr = _synthesize_external_api(
@@ -1096,6 +1730,7 @@ def synthesize_with_voice(
             }
 
         # --- Local sherpa-onnx High-Precision Models (ZipVoice Base FP32 / Distill FP32 / INT8 / Pocket TTS) ---
+        assert ref_wav is not None and prof is not None
         if on_progress:
             on_progress(4, f"正在准备 {spec['label'].split('（')[0]}...")
         model_files = ensure_voice_model(model_id, proxy=proxy, on_progress=on_progress)
@@ -1212,8 +1847,11 @@ def synthesize_subtitles_batch(
     guidance_scale: float | None = None,
     prosody_style: str = "auto",
     instruct_text: str = "",
+    speaker: str = "",
+    voice_design: str = "",
     api_url: str = "",
     api_key: str = "",
+    device_pref: str = "auto",
     auto_fit_timing: bool = True,
     proxy: str = "",
     ffmpeg_bin: str = "",
@@ -1249,8 +1887,11 @@ def synthesize_subtitles_batch(
             guidance_scale=guidance_scale,
             prosody_style=prosody_style,
             instruct_text=instruct_text,
+            speaker=speaker,
+            voice_design=voice_design,
             api_url=api_url,
             api_key=api_key,
+            device_pref=device_pref,
             proxy=proxy,
             ffmpeg_bin=ffmpeg_bin,
         )

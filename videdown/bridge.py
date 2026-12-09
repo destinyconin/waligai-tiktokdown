@@ -22,7 +22,15 @@ from .edge_cookies import (
     sync_from_webview2,
 )
 from .engine import DownloadEngine, extract_urls, load_thumb_data_uri
+from .hardware import detect_hardware
 from .media_server import LocalMediaServer
+from .runtime_manager import (
+    WORKER_POOL,
+    cancel_deploy_job,
+    finish_deploy_job,
+    get_runtime_storage_summary,
+    register_deploy_job,
+)
 from .options import (
     BROWSERS,
     CONTAINERS,
@@ -40,22 +48,28 @@ from .subtitles import (
     SUBTITLE_FONTS,
     TRANSLATE_TARGETS,
     WHISPER_LANG_LABELS,
-    WHISPER_MODELS,
     Cue,
     burn_srt_into_video,
+    clear_whisper_cache,
+    deploy_whisper_model,
     detect_media_language,
     embed_srt_into_video,
     find_downloaded_subtitles,
+    get_whisper_models_catalog,
     parse_subtitle_file,
     transcribe_video_to_srt,
     translate_subtitle_file,
+    uninstall_whisper_model,
     write_srt,
 )
 from .updater import check_ytdlp_update as _check_ytdlp_update
 from .updater import install_ytdlp_update as _install_ytdlp_update
 from .voice_studio import (
     PROSODY_STYLES,
+    QWEN3_CUSTOM_SPEAKERS,
+    VOICE_MODEL_BY_ID,
     delete_voice_profile,
+    deploy_voice_model,
     ensure_voice_model,
     export_stem_file,
     extract_original_audio,
@@ -69,6 +83,7 @@ from .voice_studio import (
     studio_cache_dir,
     synthesize_subtitles_batch,
     synthesize_with_voice,
+    uninstall_voice_model,
 )
 
 
@@ -219,13 +234,16 @@ class AppBridge:
             "logs": self.engine.get_logs(),
             "edge_cookies": edge_summary,
             "translate_targets": TRANSLATE_TARGETS,
-            "whisper_models": WHISPER_MODELS,
+            "hardware": detect_hardware(self.settings.ai_compute_device),
+            "runtime_summary": get_runtime_storage_summary(self.settings.ai_compute_device),
+            "whisper_models": get_whisper_models_catalog(self.settings.ai_compute_device),
             "subtitle_fonts": SUBTITLE_FONTS,
             "whisper_langs": [{"code": "auto", "label": "自动检测语言"}]
             + [{"code": k, "label": v} for k, v in WHISPER_LANG_LABELS.items()],
             "voices": self._hydrate_voices(list_voice_profiles()),
             "studio_models": get_studio_model_status(),
-            "voice_models": get_voice_models_catalog(),
+            "voice_models": get_voice_models_catalog(self.settings.ai_compute_device),
+            "qwen3_speakers": QWEN3_CUSTOM_SPEAKERS,
             "prosody_styles": PROSODY_STYLES,
         }
 
@@ -352,6 +370,7 @@ class AppBridge:
                     on_progress=lambda pct, msg: self._push_event(
                         "sub_translate_progress", {"percent": int(pct * 0.5), "message": msg}
                     ),
+                    device_pref=self.settings.ai_compute_device,
                 )
                 if not asr.get("ok"):
                     self.engine.log("error", asr.get("error", "语音识别失败"), "[字幕] ")
@@ -825,7 +844,118 @@ class AppBridge:
             "ffmpeg_path": ff,
             "ffmpeg_ok": bool(ff),
             "disk": disk_space_info(self.settings.output_dir),
+            "hardware": detect_hardware(self.settings.ai_compute_device),
+            "runtime_summary": get_runtime_storage_summary(self.settings.ai_compute_device),
+            "whisper_models": get_whisper_models_catalog(self.settings.ai_compute_device),
+            "voice_models": get_voice_models_catalog(self.settings.ai_compute_device),
         }
+
+    # --------------------------------------------------------------- AI Hardware & One-Click Model Deployment
+    def get_ai_status(self) -> dict[str, Any]:
+        dev = self.settings.ai_compute_device
+        return {
+            "ok": True,
+            "hardware": detect_hardware(dev),
+            "runtime_summary": get_runtime_storage_summary(dev),
+            "whisper_models": get_whisper_models_catalog(dev),
+            "voice_models": get_voice_models_catalog(dev),
+        }
+
+    def start_model_deploy(self, target_type: str, target_id: str, mirror_pref: str = "") -> dict[str, Any]:
+        ttype = (target_type or "").strip().lower()
+        tid = (target_id or "").strip()
+        if ttype not in ("voice", "whisper") or not tid:
+            return {"ok": False, "error": "无效的部署目标"}
+        if mirror_pref and mirror_pref in ("auto", "hf_mirror", "official"):
+            self.settings.ai_mirror = mirror_pref
+            self.settings.save()
+        eff_mirror = mirror_pref or self.settings.ai_mirror or "auto"
+        job_id = f"dep_{ttype}_{tid}_{int(time.time() * 1000)}"
+        cancel_ev = register_deploy_job(job_id)
+
+        def worker() -> None:
+            try:
+                self.engine.log("app", f"开始一键自动部署 [{ttype}] {tid}（设备策略={self.settings.ai_compute_device}）", "[AI部署] ")
+
+                def on_prog(ev_data: dict[str, Any]) -> None:
+                    self._push_event("model_deploy_progress", ev_data)
+
+                if ttype == "whisper":
+                    res = deploy_whisper_model(
+                        tid,
+                        device_pref=self.settings.ai_compute_device,
+                        mirror_pref=eff_mirror,
+                        proxy=self.settings.proxy,
+                        job_id=job_id,
+                        cancel_ev=cancel_ev,
+                        progress_cb=on_prog,
+                    )
+                    if res.get("ok"):
+                        self.settings.whisper_model = tid
+                        self.settings.save()
+                else:
+                    res = deploy_voice_model(
+                        tid,
+                        device_pref=self.settings.ai_compute_device,
+                        mirror_pref=eff_mirror,
+                        proxy=self.settings.proxy,
+                        job_id=job_id,
+                        cancel_ev=cancel_ev,
+                        progress_cb=on_prog,
+                    )
+
+                dev = self.settings.ai_compute_device
+                payload = {
+                    **res,
+                    "job_id": job_id,
+                    "target_type": ttype,
+                    "target_id": tid,
+                    "settings": self.settings.to_dict(),
+                    "hardware": detect_hardware(dev),
+                    "runtime_summary": get_runtime_storage_summary(dev),
+                    "whisper_models": get_whisper_models_catalog(dev),
+                    "voice_models": get_voice_models_catalog(dev),
+                }
+                if res.get("ok"):
+                    self.engine.log("app", f"AI 模型部署完成并可直接使用：[{ttype}] {tid}", "[AI部署] ")
+                elif res.get("cancelled"):
+                    self.engine.log("info", f"已取消部署：[{ttype}] {tid}", "[AI部署] ")
+                else:
+                    self.engine.log("error", f"部署失败：[{ttype}] {tid} -> {res.get('error')}", "[AI部署] ")
+                self._push_event("model_deploy_done", payload)
+            finally:
+                finish_deploy_job(job_id)
+
+        threading.Thread(target=worker, daemon=True).start()
+        return {"ok": True, "started": True, "job_id": job_id}
+
+    def cancel_model_deploy(self, job_id: str) -> dict[str, Any]:
+        cancelled = cancel_deploy_job(str(job_id or ""))
+        return {"ok": True, "cancelled": cancelled}
+
+    def uninstall_ai_model(self, target_type: str, target_id: str) -> dict[str, Any]:
+        ttype = (target_type or "").strip().lower()
+        tid = (target_id or "").strip()
+        if ttype == "whisper":
+            res = uninstall_whisper_model(tid)
+        elif ttype == "voice":
+            res = uninstall_voice_model(tid)
+        else:
+            return {"ok": False, "error": "未知模型类型"}
+        dev = self.settings.ai_compute_device
+        return {
+            **res,
+            "hardware": detect_hardware(dev),
+            "runtime_summary": get_runtime_storage_summary(dev),
+            "whisper_models": get_whisper_models_catalog(dev),
+            "voice_models": get_voice_models_catalog(dev),
+        }
+
+    def unload_ai_workers(self) -> dict[str, Any]:
+        WORKER_POOL.unload_all()
+        clear_whisper_cache()
+        self.engine.log("app", "已卸载驻留 AI 推理进程并释放显存/内存", "[AI算力] ")
+        return {"ok": True}
 
     def reset_settings(self) -> dict[str, Any]:
         fresh = Settings()
@@ -840,7 +970,118 @@ class AppBridge:
             "ffmpeg_path": ff,
             "ffmpeg_ok": bool(ff),
             "disk": disk_space_info(self.settings.output_dir),
+            "hardware": detect_hardware(self.settings.ai_compute_device),
+            "runtime_summary": get_runtime_storage_summary(self.settings.ai_compute_device),
+            "whisper_models": get_whisper_models_catalog(self.settings.ai_compute_device),
+            "voice_models": get_voice_models_catalog(self.settings.ai_compute_device),
         }
+
+    # --------------------------------------------------------------- AI Hardware & One-Click Model Deployment
+    def get_ai_status(self) -> dict[str, Any]:
+        dev = self.settings.ai_compute_device
+        return {
+            "ok": True,
+            "hardware": detect_hardware(dev),
+            "runtime_summary": get_runtime_storage_summary(dev),
+            "whisper_models": get_whisper_models_catalog(dev),
+            "voice_models": get_voice_models_catalog(dev),
+        }
+
+    def start_model_deploy(self, target_type: str, target_id: str, mirror_pref: str = "") -> dict[str, Any]:
+        ttype = (target_type or "").strip().lower()
+        tid = (target_id or "").strip()
+        if ttype not in ("voice", "whisper") or not tid:
+            return {"ok": False, "error": "无效的部署目标"}
+        if mirror_pref and mirror_pref in ("auto", "hf_mirror", "official"):
+            self.settings.ai_mirror = mirror_pref
+            self.settings.save()
+        eff_mirror = mirror_pref or self.settings.ai_mirror or "auto"
+        job_id = f"dep_{ttype}_{tid}_{int(time.time() * 1000)}"
+        cancel_ev = register_deploy_job(job_id)
+
+        def worker() -> None:
+            try:
+                self.engine.log("app", f"开始一键自动部署 [{ttype}] {tid}（设备策略={self.settings.ai_compute_device}）", "[AI部署] ")
+
+                def on_prog(ev_data: dict[str, Any]) -> None:
+                    self._push_event("model_deploy_progress", ev_data)
+
+                if ttype == "whisper":
+                    res = deploy_whisper_model(
+                        tid,
+                        device_pref=self.settings.ai_compute_device,
+                        mirror_pref=eff_mirror,
+                        proxy=self.settings.proxy,
+                        job_id=job_id,
+                        cancel_ev=cancel_ev,
+                        progress_cb=on_prog,
+                    )
+                    if res.get("ok"):
+                        self.settings.whisper_model = tid
+                        self.settings.save()
+                else:
+                    res = deploy_voice_model(
+                        tid,
+                        device_pref=self.settings.ai_compute_device,
+                        mirror_pref=eff_mirror,
+                        proxy=self.settings.proxy,
+                        job_id=job_id,
+                        cancel_ev=cancel_ev,
+                        progress_cb=on_prog,
+                    )
+
+                dev = self.settings.ai_compute_device
+                payload = {
+                    **res,
+                    "job_id": job_id,
+                    "target_type": ttype,
+                    "target_id": tid,
+                    "settings": self.settings.to_dict(),
+                    "hardware": detect_hardware(dev),
+                    "runtime_summary": get_runtime_storage_summary(dev),
+                    "whisper_models": get_whisper_models_catalog(dev),
+                    "voice_models": get_voice_models_catalog(dev),
+                }
+                if res.get("ok"):
+                    self.engine.log("app", f"AI 模型部署完成并可直接使用：[{ttype}] {tid}", "[AI部署] ")
+                elif res.get("cancelled"):
+                    self.engine.log("info", f"已取消部署：[{ttype}] {tid}", "[AI部署] ")
+                else:
+                    self.engine.log("error", f"部署失败：[{ttype}] {tid} -> {res.get('error')}", "[AI部署] ")
+                self._push_event("model_deploy_done", payload)
+            finally:
+                finish_deploy_job(job_id)
+
+        threading.Thread(target=worker, daemon=True).start()
+        return {"ok": True, "started": True, "job_id": job_id}
+
+    def cancel_model_deploy(self, job_id: str) -> dict[str, Any]:
+        cancelled = cancel_deploy_job(str(job_id or ""))
+        return {"ok": True, "cancelled": cancelled}
+
+    def uninstall_ai_model(self, target_type: str, target_id: str) -> dict[str, Any]:
+        ttype = (target_type or "").strip().lower()
+        tid = (target_id or "").strip()
+        if ttype == "whisper":
+            res = uninstall_whisper_model(tid)
+        elif ttype == "voice":
+            res = uninstall_voice_model(tid)
+        else:
+            return {"ok": False, "error": "未知模型类型"}
+        dev = self.settings.ai_compute_device
+        return {
+            **res,
+            "hardware": detect_hardware(dev),
+            "runtime_summary": get_runtime_storage_summary(dev),
+            "whisper_models": get_whisper_models_catalog(dev),
+            "voice_models": get_voice_models_catalog(dev),
+        }
+
+    def unload_ai_workers(self) -> dict[str, Any]:
+        WORKER_POOL.unload_all()
+        clear_whisper_cache()
+        self.engine.log("app", "已卸载驻留 AI 推理进程并释放显存/内存", "[AI算力] ")
+        return {"ok": True}
 
     # --------------------------------------------------------------- history & favorites
     def remove_history(self, item_id: str) -> dict[str, Any]:
@@ -1015,6 +1256,7 @@ class AppBridge:
                 ffmpeg_bin=ff,
                 model_size=self.settings.whisper_model or "base",
                 proxy=self.settings.proxy,
+                device_pref=self.settings.ai_compute_device,
             )
             if res.get("ok"):
                 self.engine.log(
@@ -1051,6 +1293,7 @@ class AppBridge:
                 language=None if language in ("", "auto") else language,
                 out_srt=out_srt,
                 on_progress=lambda pct, msg: self._push_event("studio_progress", {"percent": pct, "message": msg}),
+                device_pref=self.settings.ai_compute_device,
             )
             if res.get("ok"):
                 self.engine.log(
@@ -1279,11 +1522,17 @@ class AppBridge:
         guidance_scale = float(p["guidance_scale"]) if p.get("guidance_scale") is not None else None
         prosody_style = str(p.get("prosody_style") or "auto")
         instruct_text = str(p.get("instruct_text") or "")
+        speaker = str(p.get("speaker") or "")
+        voice_design = str(p.get("voice_design") or "")
         api_url = str(p.get("api_url") or "")
         api_key = str(p.get("api_key") or "")
         offset_sec = max(0.0, float(p.get("offset_sec") or 0.0))
-        if not voice_id or not text:
-            return {"ok": False, "error": "请选择保存的音色并输入要生成的文字"}
+        spec = VOICE_MODEL_BY_ID.get(model_id) or {}
+        needs_ref = bool(spec.get("needs_ref_voice", True))
+        if not text:
+            return {"ok": False, "error": "请输入要生成的配音文字"}
+        if needs_ref and not voice_id:
+            return {"ok": False, "error": "请先选择或克隆保存一个参考音色"}
         ff = find_ffmpeg(self.settings)
 
         def worker() -> None:
@@ -1297,8 +1546,11 @@ class AppBridge:
                 guidance_scale=guidance_scale,
                 prosody_style=prosody_style,
                 instruct_text=instruct_text,
+                speaker=speaker,
+                voice_design=voice_design,
                 api_url=api_url,
                 api_key=api_key,
+                device_pref=self.settings.ai_compute_device,
                 proxy=self.settings.proxy,
                 ffmpeg_bin=ff,
                 on_progress=lambda pct, msg: self._push_event("studio_progress", {"percent": pct, "message": msg}),
@@ -1322,7 +1574,7 @@ class AppBridge:
                     "ok": True,
                     "clip": clip,
                     "studio_models": get_studio_model_status(),
-                    "voice_models": get_voice_models_catalog(),
+                    "voice_models": get_voice_models_catalog(self.settings.ai_compute_device),
                 })
             else:
                 self.engine.log("error", res.get("error", "克隆合成失败"), "[声音克隆] ")
@@ -1341,11 +1593,17 @@ class AppBridge:
         guidance_scale = float(p["guidance_scale"]) if p.get("guidance_scale") is not None else None
         prosody_style = str(p.get("prosody_style") or "auto")
         instruct_text = str(p.get("instruct_text") or "")
+        speaker = str(p.get("speaker") or "")
+        voice_design = str(p.get("voice_design") or "")
         api_url = str(p.get("api_url") or "")
         api_key = str(p.get("api_key") or "")
         auto_fit = bool(p.get("auto_fit_timing", True))
-        if not voice_id or not cues:
-            return {"ok": False, "error": "请先选择保存的音色并确保已有字幕列表"}
+        spec = VOICE_MODEL_BY_ID.get(model_id) or {}
+        needs_ref = bool(spec.get("needs_ref_voice", True))
+        if not cues:
+            return {"ok": False, "error": "请先识别或添加字幕后再批量生成"}
+        if needs_ref and not voice_id:
+            return {"ok": False, "error": "请先选择或保存一个参考音色"}
         ff = find_ffmpeg(self.settings)
 
         def worker() -> None:
@@ -1359,8 +1617,11 @@ class AppBridge:
                 guidance_scale=guidance_scale,
                 prosody_style=prosody_style,
                 instruct_text=instruct_text,
+                speaker=speaker,
+                voice_design=voice_design,
                 api_url=api_url,
                 api_key=api_key,
+                device_pref=self.settings.ai_compute_device,
                 auto_fit_timing=auto_fit,
                 proxy=self.settings.proxy,
                 ffmpeg_bin=ff,
@@ -1370,7 +1631,7 @@ class AppBridge:
                 for clip in res["clips"]:
                     clip["url"] = self.media_server.register(clip["path"])
                 res["studio_models"] = get_studio_model_status()
-                res["voice_models"] = get_voice_models_catalog()
+                res["voice_models"] = get_voice_models_catalog(self.settings.ai_compute_device)
                 self.engine.log("app", f"批量字幕克隆配音完成（共 {len(res['clips'])} 段）", "[声音克隆] ")
             else:
                 self.engine.log("error", res.get("error", "批量克隆配音失败"), "[声音克隆] ")
@@ -1429,6 +1690,7 @@ class AppBridge:
                 sw.destroy()
             except Exception:
                 pass
+        WORKER_POOL.unload_all()
         self.media_server.shutdown()
         self.settings.save()
         self.engine.shutdown()

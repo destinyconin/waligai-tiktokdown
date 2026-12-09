@@ -5,8 +5,15 @@
   const URL_RE = /https?:\/\/[^\s<>"'）】》\]]+/gi;
 
   const state = {
-    env: { ytdlp_version: "", ffmpeg_ok: true, ffmpeg_path: "", version: "1.0.7" },
+    env: { ytdlp_version: "", ffmpeg_ok: true, ffmpeg_path: "", version: "1.1.0" },
     settings: {},
+    hardware: null,
+    runtimeSummary: null,
+    whisperModels: [],
+    voiceModels: [],
+    lastReadyWhisper: "base",
+    aiFilter: "all",
+    deploy: { active: false, jobId: "", targetType: "", targetId: "", onSuccess: null, onCancel: null, doneOk: false },
     translateTargets: [],
     subtitleFonts: [],
     updateInfo: null,
@@ -943,7 +950,10 @@
     $("set-ai-subs").checked = s.ai_generate_subs !== false;
     $("set-write-auto-subs").checked = s.write_auto_subs !== false;
     $("set-sub-embed-mode").value = s.sub_embed_mode || "hard";
-    $("set-whisper-model").value = s.whisper_model || "base";
+    renderWhisperSelect(s.whisper_model || "base");
+    $("set-ai-device").value = s.ai_compute_device || "auto";
+    $("set-ai-mirror").value = s.ai_mirror || "auto";
+    renderAiManagerTab();
     $("set-sub-langs").value = s.sub_langs || "zh.*,en.*,ja.*,ko.*";
     $("set-translate-subs").checked = !!s.translate_subs;
     $("set-translate-lang").value = s.translate_target_lang || "zh-CN";
@@ -991,6 +1001,7 @@
     document.querySelectorAll("#settings-modal .modal-tab").forEach((b) => b.classList.toggle("active", b.dataset.stab === tab));
     document.querySelectorAll("#settings-modal .stab-pane").forEach((p) => p.classList.toggle("active", p.id === `stab-${tab}`));
     if (tab === "logs") renderLogs();
+    if (tab === "ai") renderAiManagerTab();
   }
 
   async function saveSettings() {
@@ -1012,6 +1023,8 @@
       sub_embed_mode: $("set-sub-embed-mode").value,
       embed_subs: $("set-sub-embed-mode").value !== "none",
       whisper_model: $("set-whisper-model").value,
+      ai_compute_device: $("set-ai-device").value || "auto",
+      ai_mirror: $("set-ai-mirror").value || "auto",
       sub_langs: $("set-sub-langs").value.trim(),
       translate_subs: $("set-translate-subs").checked,
       translate_target_lang: $("set-translate-lang").value,
@@ -1050,6 +1063,7 @@
       state.defaultFormats = r.default_formats;
       state.env.ffmpeg_ok = r.ffmpeg_ok;
       state.env.ffmpeg_path = r.ffmpeg_path;
+      applyAiPayload(r);
       updateDiskUi(r.disk);
       syncQuickSubBar();
       if (!state.parsed) resetToDefaultFormats();
@@ -1058,6 +1072,267 @@
       toast("设置已保存");
     }
   }
+
+  // ------------------------------------------------------------------ AI Hardware, Whisper & One-Click Model Deploy
+  function fmtSizeMb(mb) {
+    const n = Number(mb) || 0;
+    if (n <= 0) return "";
+    return n >= 1000 ? `${(n / 1024).toFixed(1)}GB` : `${Math.round(n)}MB`;
+  }
+
+  function applyAiPayload(payload) {
+    if (!payload) return;
+    if (payload.hardware) state.hardware = payload.hardware;
+    if (payload.runtime_summary) state.runtimeSummary = payload.runtime_summary;
+    if (payload.whisper_models) state.whisperModels = payload.whisper_models;
+    if (payload.voice_models) state.voiceModels = payload.voice_models;
+    renderWhisperSelect(state.settings.whisper_model || $("set-whisper-model").value || "base");
+    renderAiManagerTab();
+    if (window.TikTokDownStudio && window.TikTokDownStudio.syncCatalogs) {
+      window.TikTokDownStudio.syncCatalogs({
+        hardware: state.hardware,
+        voice_models: state.voiceModels,
+        whisper_models: state.whisperModels,
+      });
+    }
+  }
+
+  function renderWhisperSelect(selectedId) {
+    const sel = $("set-whisper-model");
+    if (!sel || !state.whisperModels.length) return;
+    const target = selectedId || sel.value || state.settings.whisper_model || "base";
+    sel.innerHTML = state.whisperModels
+      .map((m) => {
+        const tag = m.ready ? " [已就绪]" : ` [未部署 · ${fmtSizeMb(m.size_mb)}]`;
+        return `<option value="${esc(m.id)}">${esc(m.label)}${tag}</option>`;
+      })
+      .join("");
+    if (state.whisperModels.some((m) => m.id === target)) sel.value = target;
+    const cur = state.whisperModels.find((m) => m.id === sel.value);
+    if (cur && cur.ready) state.lastReadyWhisper = cur.id;
+    updateWhisperInlineHint();
+  }
+
+  function updateWhisperInlineHint() {
+    const sel = $("set-whisper-model");
+    const btn = $("btn-deploy-whisper-inline");
+    const hint = $("set-whisper-hw-hint");
+    if (!sel || !btn || !hint) return;
+    const m = state.whisperModels.find((x) => x.id === sel.value);
+    if (!m) {
+      btn.hidden = true;
+      hint.textContent = "";
+      return;
+    }
+    btn.hidden = !!m.ready;
+    btn.textContent = `一键部署 (${fmtSizeMb(m.size_mb)})`;
+    const adv = m.advice ? `${m.advice.badge} · ${m.advice.note}` : m.desc || "";
+    hint.textContent = m.ready ? `已就绪 · ${adv}` : `尚未下载部署 · ${adv}`;
+  }
+
+  function renderAiManagerTab() {
+    const hw = state.hardware;
+    const titleEl = $("ai-hw-title");
+    const descEl = $("ai-hw-desc");
+    const warnEl = $("ai-hw-warn");
+    if (hw && titleEl && descEl) {
+      titleEl.textContent = hw.use_cuda ? `GPU 加速已启用 · ${hw.gpu_arch_label}` : `${hw.gpu_arch_label}`;
+      descEl.textContent = hw.summary || hw.reason || "";
+      if (warnEl) {
+        if (hw.driver_warning) {
+          warnEl.textContent = hw.driver_warning;
+          warnEl.hidden = false;
+        } else {
+          warnEl.hidden = true;
+        }
+      }
+    }
+    const storEl = $("ai-storage-summary");
+    if (storEl && state.runtimeSummary) {
+      const tot = state.runtimeSummary.total_size_mb || 0;
+      storEl.textContent = `AI 运行时与权重占用：${fmtSizeMb(tot) || "0 MB"}`;
+    }
+
+    const box = $("ai-models-manager-list");
+    if (!box) return;
+    const f = state.aiFilter || "all";
+    const rows = [];
+
+    const pushRow = (type, m, catLabel) => {
+      const ready = !!m.ready;
+      const adv = m.advice || { level: "ok", badge: "", note: "" };
+      const sizeStr = fmtSizeMb(m.size_mb);
+      rows.push(`
+        <div class="ai-model-row">
+          <div class="ai-model-row-info">
+            <div class="ai-model-row-title">
+              <span>${esc(m.label.split("（")[0])}</span>
+              <span class="ai-hw-chip ${ready ? "ok" : ""}">${ready ? "已就绪" : `未部署 · ${sizeStr}`}</span>
+              ${adv.badge ? `<span class="ai-hw-chip ${adv.level === "warn" ? "warn" : "ok"}">${esc(adv.badge)}</span>` : ""}
+              <span class="ed-prop-tags">${esc(catLabel)}</span>
+            </div>
+            <div class="ai-model-row-desc">${esc(m.desc || "")}</div>
+          </div>
+          <div class="ai-model-row-acts">
+            ${
+              ready
+                ? `<button type="button" class="text-pill-btn" data-ai-uninst="${esc(type)}:${esc(m.id)}">卸载</button>`
+                : `<button type="button" class="neu-btn xs-btn" data-ai-dep="${esc(type)}:${esc(m.id)}">一键部署</button>`
+            }
+          </div>
+        </div>`);
+    };
+
+    if (f === "all" || f === "whisper") {
+      state.whisperModels.forEach((m) => pushRow("whisper", m, "Whisper 字幕识别"));
+    }
+    state.voiceModels
+      .filter((m) => !m.kind.startsWith("api_"))
+      .forEach((m) => {
+        if (f === "all" || m.engine === f) {
+          pushRow("voice", m, m.group ? m.group.split("（")[0] : m.engine);
+        }
+      });
+
+    box.innerHTML = rows.join("") || `<div style="font-size:12px;color:var(--ink-3);padding:12px;text-align:center;">暂无模型记录</div>`;
+
+    box.querySelectorAll("[data-ai-dep]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const [ttype, tid] = btn.dataset.aiDep.split(":");
+        openDeployModal(ttype, tid);
+      });
+    });
+    box.querySelectorAll("[data-ai-uninst]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        if (!api()) return;
+        const [ttype, tid] = btn.dataset.aiUninst.split(":");
+        btn.disabled = true;
+        const r = await api().uninstall_ai_model(ttype, tid);
+        if (r && r.ok) {
+          applyAiPayload(r);
+          toast("已卸载该模型权重并释放空间");
+        } else {
+          btn.disabled = false;
+          toast((r && r.error) || "卸载失败");
+        }
+      });
+    });
+  }
+
+  function renderDeploySteps(stages, activeIdx, allDone) {
+    const el = $("dep-steps-list");
+    if (!el) return;
+    el.innerHTML = (stages || [])
+      .map((st, idx) => {
+        const cls = allDone || idx < activeIdx ? "done" : idx === activeIdx ? "active" : "";
+        const icon = allDone || idx < activeIdx ? "✓" : idx + 1;
+        return `<div class="dep-step-item ${cls}"><span class="dep-step-dot">${icon}</span><span>${esc(st)}</span></div>`;
+      })
+      .join("");
+  }
+
+  function openDeployModal(targetType, targetId, opts = {}) {
+    if (state.deploy.active) {
+      toast("当前已有模型正在部署中，请等待完成或先取消");
+      $("ai-deploy-modal").hidden = false;
+      return;
+    }
+    const list = targetType === "whisper" ? state.whisperModels : state.voiceModels;
+    const m = list.find((x) => x.id === targetId);
+    if (!m) return;
+
+    state.deploy = {
+      active: false,
+      jobId: "",
+      targetType,
+      targetId,
+      onSuccess: opts.onSuccess || null,
+      onCancel: opts.onCancel || null,
+      doneOk: false,
+    };
+
+    const shortName = m.label.split("（")[0];
+    const hw = state.hardware || { summary: "自动适配本机算力", use_cuda: false };
+    $("dep-title").textContent = `下载并自动部署 ${shortName}`;
+    $("dep-sub").textContent = "检测到该模型尚未部署，点击一键部署后将全自动配置环境与权重，完成即可直接使用";
+    $("dep-model-name").textContent = m.label;
+    $("dep-size-chip").textContent = `约 ${fmtSizeMb(m.size_mb)}`;
+    $("dep-size-chip").className = "ai-hw-chip";
+    $("dep-model-desc").textContent = m.desc || "";
+    $("dep-hw-banner").textContent = `当前硬件适配方案：${hw.summary || hw.gpu_arch_label || "CPU / GPU 自动适配"}`;
+    const adv = m.advice || {};
+    $("dep-advice-note").textContent = adv.note ? `${adv.badge}：${adv.note}` : "";
+
+    $("dep-mirror-sel").value = state.settings.ai_mirror || "auto";
+    $("dep-mirror-row").hidden = false;
+    $("dep-progress-card").hidden = true;
+    $("dep-done-banner").hidden = true;
+    $("dep-err-banner").hidden = true;
+    $("dep-prog-fill").style.width = "0%";
+    $("dep-prog-pct").textContent = "0%";
+    $("dep-prog-msg").textContent = "等待开始...";
+    $("dep-prog-stats").textContent = "";
+    $("dep-log-box").textContent = "";
+
+    $("btn-dep-cancel").hidden = false;
+    $("btn-dep-start").hidden = false;
+    $("btn-dep-start").disabled = false;
+    $("btn-dep-abort").hidden = true;
+    $("btn-dep-done").hidden = true;
+    $("dep-foot-hint").textContent = "部署完成后自动切换并立即可用，无需任何额外操作";
+
+    $("ai-deploy-modal").hidden = false;
+  }
+
+  function closeDeployModal(viaCancel) {
+    if (state.deploy.active) {
+      toast("部署正在进行中，如需关闭请先点击「取消部署」");
+      return;
+    }
+    $("ai-deploy-modal").hidden = true;
+    if (viaCancel && !state.deploy.doneOk && typeof state.deploy.onCancel === "function") {
+      state.deploy.onCancel();
+    }
+  }
+
+  async function startActiveDeploy() {
+    if (!api() || state.deploy.active) return;
+    const mirror = $("dep-mirror-sel").value || "auto";
+    state.deploy.active = true;
+    state.deploy.doneOk = false;
+
+    $("dep-mirror-row").hidden = true;
+    $("dep-progress-card").hidden = false;
+    $("dep-done-banner").hidden = true;
+    $("dep-err-banner").hidden = true;
+    $("btn-dep-cancel").hidden = true;
+    $("btn-dep-start").hidden = true;
+    $("btn-dep-abort").hidden = false;
+    $("btn-dep-abort").disabled = false;
+    $("btn-dep-done").hidden = true;
+    $("dep-prog-fill").style.width = "2%";
+    $("dep-prog-pct").textContent = "2%";
+    $("dep-prog-msg").textContent = "正在启动全自动部署流程...";
+    $("dep-log-box").textContent = "正在初始化部署任务...\n";
+
+    const r = await api().start_model_deploy(state.deploy.targetType, state.deploy.targetId, mirror);
+    if (!r || !r.ok) {
+      state.deploy.active = false;
+      $("btn-dep-abort").hidden = true;
+      $("btn-dep-cancel").hidden = false;
+      $("btn-dep-start").hidden = false;
+      $("dep-err-banner").textContent = (r && r.error) || "启动部署失败";
+      $("dep-err-banner").hidden = false;
+      return;
+    }
+    state.deploy.jobId = r.job_id || "";
+  }
+
+  window.TikTokDownAI = {
+    openDeployModal,
+    openAiSettings: () => openSettings("ai"),
+    getHardware: () => state.hardware,
+  };
 
   function openRawFormatsModal() {
     const body = $("raw-table-body");
@@ -1312,6 +1587,53 @@
 
   // ------------------------------------------------------------------ backend events
   window.__onAppEvent = (name, payload) => {
+    if (name === "model_deploy_progress" && payload) {
+      const pct = Math.max(0, Math.min(100, Number(payload.percent || 0)));
+      $("dep-prog-fill").style.width = `${pct}%`;
+      $("dep-prog-pct").textContent = `${pct}%`;
+      $("dep-prog-msg").textContent = payload.message || "部署中...";
+      if (payload.stages) renderDeploySteps(payload.stages, Number(payload.stage_index || 0), pct >= 100);
+      if (payload.total_mb > 0) {
+        const spd = payload.speed_mbps > 0 ? ` · ${payload.speed_mbps} MB/s` : "";
+        $("dep-prog-stats").textContent = `${payload.downloaded_mb} / ${payload.total_mb} MB${spd}`;
+      }
+      if (payload.detail_log) {
+        const lb = $("dep-log-box");
+        const lines = (lb.textContent + payload.detail_log + "\n").split("\n").slice(-60);
+        lb.textContent = lines.join("\n");
+        lb.scrollTop = lb.scrollHeight;
+      }
+      return;
+    }
+    if (name === "model_deploy_done" && payload) {
+      state.deploy.active = false;
+      if (payload.settings) state.settings = payload.settings;
+      applyAiPayload(payload);
+      $("btn-dep-abort").hidden = true;
+      if (payload.ok) {
+        state.deploy.doneOk = true;
+        $("dep-prog-fill").style.width = "100%";
+        $("dep-prog-pct").textContent = "100%";
+        $("dep-prog-msg").textContent = "部署完成，现已可直接使用！";
+        $("dep-prog-stats").textContent = "校验通过";
+        const steps = document.querySelectorAll("#dep-steps-list .dep-step-item");
+        steps.forEach((s) => { s.classList.remove("active"); s.classList.add("done"); const d = s.querySelector(".dep-step-dot"); if (d) d.textContent = "✓"; });
+        $("dep-done-banner").textContent = "部署完成！已自动选中该模型，无需任何其他操作即可直接使用。";
+        $("dep-done-banner").hidden = false;
+        $("btn-dep-done").hidden = false;
+        $("btn-dep-cancel").hidden = true;
+        if (typeof state.deploy.onSuccess === "function") state.deploy.onSuccess(payload);
+        toast("模型一键部署完成，已可直接使用！");
+      } else {
+        $("dep-err-banner").textContent = payload.cancelled ? "已取消部署（已下载的部分文件已保留支持下次断点续传）" : (payload.error || "部署失败");
+        $("dep-err-banner").hidden = false;
+        $("btn-dep-cancel").hidden = false;
+        $("btn-dep-start").hidden = false;
+        $("btn-dep-start").textContent = "重试部署";
+        $("dep-mirror-row").hidden = false;
+      }
+      return;
+    }
     if (window.TikTokDownStudio && window.TikTokDownStudio.handleEvent(name, payload)) {
       return;
     }
@@ -1971,6 +2293,86 @@
       toast("已复制错误信息");
     });
 
+    // Whisper auto-deploy popup when user selects an undeployed Whisper model in Settings
+    $("set-whisper-model").addEventListener("change", () => {
+      const sel = $("set-whisper-model");
+      const nextId = sel.value;
+      const m = state.whisperModels.find((x) => x.id === nextId);
+      updateWhisperInlineHint();
+      if (m && !m.ready) {
+        const prev = state.lastReadyWhisper || "base";
+        openDeployModal("whisper", nextId, {
+          onSuccess: () => {
+            state.lastReadyWhisper = nextId;
+            renderWhisperSelect(nextId);
+          },
+          onCancel: () => {
+            sel.value = prev;
+            updateWhisperInlineHint();
+          },
+        });
+      } else if (m && m.ready) {
+        state.lastReadyWhisper = m.id;
+      }
+    });
+    $("btn-deploy-whisper-inline").addEventListener("click", () => {
+      const id = $("set-whisper-model").value;
+      openDeployModal("whisper", id, {
+        onSuccess: () => {
+          state.lastReadyWhisper = id;
+          renderWhisperSelect(id);
+        },
+      });
+    });
+
+    // AI Hardware & Model Manager tab controls
+    $("btn-ai-refresh").addEventListener("click", async () => {
+      if (!api()) return;
+      const r = await api().get_ai_status();
+      if (r && r.ok) {
+        applyAiPayload(r);
+        toast("已刷新本机硬件与模型状态");
+      }
+    });
+    $("btn-ai-unload-workers").addEventListener("click", async () => {
+      if (!api()) return;
+      await api().unload_ai_workers();
+      toast("已释放驻留 AI 推理进程占用的显存与内存");
+    });
+    $("set-ai-device").addEventListener("change", async () => {
+      if (!api()) return;
+      const r = await api().save_settings({ ai_compute_device: $("set-ai-device").value });
+      if (r && r.ok) {
+        state.settings = r.settings;
+        applyAiPayload(r);
+        toast(`已切换算力策略：${(r.hardware && r.hardware.gpu_arch_label) || ""}`);
+      }
+    });
+    $("set-ai-mirror").addEventListener("change", async () => {
+      if (!api()) return;
+      const r = await api().save_settings({ ai_mirror: $("set-ai-mirror").value });
+      if (r && r.ok) state.settings = r.settings;
+    });
+    document.querySelectorAll("#ai-mgr-filters [data-aifilter]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.aiFilter = btn.dataset.aifilter;
+        document.querySelectorAll("#ai-mgr-filters [data-aifilter]").forEach((b) => b.classList.toggle("active", b === btn));
+        renderAiManagerTab();
+      });
+    });
+
+    // One-Click Deploy Modal buttons
+    $("btn-dep-x").addEventListener("click", () => closeDeployModal(true));
+    $("btn-dep-cancel").addEventListener("click", () => closeDeployModal(true));
+    $("btn-dep-done").addEventListener("click", () => closeDeployModal(false));
+    $("btn-dep-start").addEventListener("click", startActiveDeploy);
+    $("btn-dep-abort").addEventListener("click", async () => {
+      if (!api() || !state.deploy.jobId) return;
+      $("btn-dep-abort").disabled = true;
+      await api().cancel_model_deploy(state.deploy.jobId);
+      toast("正在取消部署...");
+    });
+
     // Backdrop click & Esc to close modals
     ["settings-modal", "raw-modal", "error-modal", "edge-modal", "phash-modal"].forEach((id) => {
       $(id).addEventListener("click", (e) => {
@@ -2017,12 +2419,13 @@
       $("quick-translate-lang").innerHTML = langOpts;
       $("set-translate-lang").innerHTML = langOpts;
     }
-    const wmOpts = (data.whisper_models || [])
-      .map((m) => `<option value="${esc(m.id)}">${esc(m.label)}</option>`)
-      .join("");
-    if (wmOpts) {
-      $("set-whisper-model").innerHTML = wmOpts;
-    }
+    const wmOpts = (data.whisper_models || []);
+    state.hardware = data.hardware || null;
+    state.runtimeSummary = data.runtime_summary || null;
+    state.whisperModels = wmOpts;
+    state.voiceModels = data.voice_models || [];
+    renderWhisperSelect(state.settings.whisper_model || "base");
+    renderAiManagerTab();
     const fontOpts = (state.subtitleFonts || [])
       .map((f) => `<option value="${esc(f.id)}">${esc(f.label)}</option>`)
       .join("");

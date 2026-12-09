@@ -20,7 +20,7 @@
         </div>
         <div class="brand-text">
           <span class="brand-name">TIKTOK DOWN</span>
-          <div class="twin-badge" title="TikTok Down v1.0.7">
+          <div class="twin-badge" title="TikTok Down v1.1.0">
             <span>TT</span><span>DL</span>
           </div>
         </div>
@@ -551,13 +551,17 @@
                   <span class="ed-prop-tags">多引擎精度 · 语气语调</span>
                 </div>
 
-                <!-- Voice Model Engine Selector -->
+                <!-- Voice Model Engine Selector (Grouped: ZipVoice / GPT-SoVITS V2~V5 / IndexTTS 1.0~2.5 / Qwen3-TTS / API) -->
                 <div class="ed-field">
                   <div class="ed-inline-between">
-                    <label>克隆合成模型（可选高精度原版或其他开源引擎）</label>
-                    <button type="button" class="text-pill-btn" id="ed-btn-dl-voice-model" hidden>预下载该模型</button>
+                    <label>克隆合成模型（选择未部署模型将自动弹窗一键部署）</label>
+                    <button type="button" class="text-pill-btn primary-pill" id="ed-btn-dl-voice-model" hidden>一键部署</button>
                   </div>
                   <select class="neu-select sm-sel" id="ed-tts-model-sel"></select>
+                  <div class="ed-model-meta-row">
+                    <span class="ai-hw-chip" id="ed-tts-hw-badge">检测硬件中...</span>
+                    <button type="button" class="text-pill-btn" id="ed-btn-open-ai-settings" title="管理所有本地 AI 模型与 GPU/CPU 算力">模型与算力设置</button>
+                  </div>
                   <div class="ed-model-desc" id="ed-tts-model-desc"></div>
                 </div>
 
@@ -565,12 +569,30 @@
                 <div class="ed-grid-2" id="ed-local-tts-tune">
                   <div class="ed-field">
                     <label>采样精度步数 <strong id="lbl-tts-steps">16</strong> 步</label>
-                    <input type="range" class="neu-range" id="ed-tts-steps" min="4" max="24" step="2" value="16" />
+                    <input type="range" class="neu-range" id="ed-tts-steps" min="4" max="32" step="2" value="16" />
                   </div>
-                  <div class="ed-field">
+                  <div class="ed-field" id="ed-cfg-field">
                     <label>语调引导 (CFG) <strong id="lbl-tts-cfg">1.0</strong></label>
                     <input type="range" class="neu-range" id="ed-tts-cfg" min="0.5" max="4.5" step="0.25" value="1.0" />
                   </div>
+                </div>
+
+                <!-- Qwen3-TTS CustomVoice Built-in Speaker Picker -->
+                <div class="ed-field" id="ed-qwen-speaker-box" hidden>
+                  <label>Qwen3 内置主播音色（免上传参考音频，直接合成）</label>
+                  <select class="neu-select sm-sel" id="ed-qwen-speaker-sel"></select>
+                </div>
+
+                <!-- Qwen3-TTS VoiceDesign Natural Language Voice Description -->
+                <div class="ed-field" id="ed-qwen-design-box" hidden>
+                  <label>自由捏声线描述（用自然语言描述你想要的声音特质）</label>
+                  <textarea class="ed-textarea" id="ed-qwen-design-inp" rows="2" placeholder="例如：30岁温柔知性女性播音员，吐字清晰，声音温暖有磁性..."></textarea>
+                </div>
+
+                <!-- Shared Emotion / Tone Instruction Box (Qwen3 Custom/Design, IndexTTS 2.0/2.5, CosyVoice API) -->
+                <div class="ed-field" id="ed-instruct-box" hidden>
+                  <label>情感 / 语气控制指令（如：用开心激动带货的语气说、温柔低声讲故事）</label>
+                  <input type="text" class="neu-input sm-inp" id="ed-tts-instruct" placeholder="留空则按下方「语气 / 情感风格」自动控制" />
                 </div>
 
                 <!-- External Open-Source API Settings (CosyVoice2 / GPT-SoVITS / Fish-Speech) -->
@@ -584,10 +606,6 @@
                       <label>API Key（本地服务可留空）</label>
                       <input type="password" class="neu-input sm-inp" id="ed-tts-api-key" placeholder="可选" />
                     </div>
-                  </div>
-                  <div class="ed-field">
-                    <label>情感 / 语气控制指令（CosyVoice2/3 支持，如：用开心激动的语气说、用四川话说）</label>
-                    <input type="text" class="neu-input sm-inp" id="ed-tts-instruct" placeholder="留空则按下方语气风格自动生成指令" />
                   </div>
                 </div>
 
@@ -1022,6 +1040,7 @@
       <div class="modal-tabs" role="tablist">
         <button class="modal-tab active" data-stab="general">常规与输出</button>
         <button class="modal-tab" data-stab="post">字幕与后处理</button>
+        <button class="modal-tab" data-stab="ai">AI 算力与模型</button>
         <button class="modal-tab" data-stab="network">网络与 Cookies</button>
         <button class="modal-tab" data-stab="logs">诊断日志</button>
       </div>
@@ -1141,8 +1160,12 @@
               </select>
             </div>
             <div class="field-row">
-              <label>AI 语音识别模型（Whisper）</label>
+              <div class="ed-inline-between">
+                <label>AI 语音识别模型（Whisper · 选未部署模型自动弹窗）</label>
+                <button type="button" class="text-pill-btn primary-pill" id="btn-deploy-whisper-inline" hidden>一键部署</button>
+              </div>
               <select class="neu-select" id="set-whisper-model"></select>
+              <div class="ed-model-desc" id="set-whisper-hw-hint"></div>
             </div>
           </div>
           <div class="field-row" style="margin-top: 8px;">
@@ -1328,7 +1351,57 @@
           </div>
         </div>
 
-        <!-- Tab 3: Network & Auth -->
+        <!-- Tab 3: AI Compute & Model Manager (CPU / RTX 40 / RTX 50 + Whisper / GPT-SoVITS / IndexTTS / Qwen3-TTS) -->
+        <div class="stab-pane" id="stab-ai">
+          <div class="ai-hw-card" id="ai-hw-card">
+            <div class="ai-hw-top">
+              <div>
+                <div class="toggle-title" id="ai-hw-title">正在检测电脑硬件算力...</div>
+                <div class="toggle-desc" id="ai-hw-desc">自动识别无显卡 CPU 或 NVIDIA RTX 40 / 50 系显卡（CUDA 12.8 / FP16 / BF16）</div>
+              </div>
+              <div style="display:flex;gap:6px;flex-shrink:0;">
+                <button type="button" class="neu-btn xs-btn" id="btn-ai-refresh">重新检测</button>
+                <button type="button" class="neu-btn xs-btn" id="btn-ai-unload-workers" title="卸载已加载的 AI 推理进程释放显存和内存">释放显存/内存</button>
+              </div>
+            </div>
+            <div class="tip-banner warn" id="ai-hw-warn" hidden></div>
+          </div>
+
+          <div class="field-grid-2">
+            <div class="field-row">
+              <label>AI 计算设备模式（适配无显卡与 RTX 40 / 50 系）</label>
+              <select class="neu-select" id="set-ai-device">
+                <option value="auto">自动检测（推荐：40/50系自动 CUDA 12.8，无显卡自动 CPU）</option>
+                <option value="cuda">优先 NVIDIA GPU 加速（CUDA）</option>
+                <option value="cpu">强制仅 CPU 模式（省显存 / 兼容无独显电脑）</option>
+              </select>
+            </div>
+            <div class="field-row">
+              <label>模型与运行环境下载源</label>
+              <select class="neu-select" id="set-ai-mirror">
+                <option value="auto">自动测速优选（国内自动切 HF-Mirror + 清华源）</option>
+                <option value="hf_mirror">国内高速镜像（HF-Mirror + 清华源）</option>
+                <option value="official">官方源（HuggingFace + PyPI，需代理）</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="ai-mgr-head">
+            <div class="ai-filter-row" id="ai-mgr-filters">
+              <button type="button" class="text-pill-btn active" data-aifilter="all">全部模型</button>
+              <button type="button" class="text-pill-btn" data-aifilter="whisper">Whisper 识别</button>
+              <button type="button" class="text-pill-btn" data-aifilter="gpt_sovits">GPT-SoVITS</button>
+              <button type="button" class="text-pill-btn" data-aifilter="indextts">IndexTTS</button>
+              <button type="button" class="text-pill-btn" data-aifilter="qwen3_tts">Qwen3-TTS</button>
+              <button type="button" class="text-pill-btn" data-aifilter="sherpa_onnx">ZipVoice</button>
+            </div>
+            <span class="ed-prop-tags" id="ai-storage-summary">已占空间：0 MB</span>
+          </div>
+
+          <div class="ai-model-list" id="ai-models-manager-list"></div>
+        </div>
+
+        <!-- Tab 4: Network & Auth -->
         <div class="stab-pane" id="stab-network">
           <div class="toggle-item" style="margin-bottom: 4px;">
             <div>
@@ -1661,6 +1734,68 @@
       <div class="modal-footer">
         <span style="font-size:11.5px;color:var(--ink-3);">载入视频后若同目录已有同名 .srt 字幕会自动提示加载</span>
         <button class="neu-btn sm-btn" id="btn-cancel-studio-media">关闭</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== ONE-CLICK AI MODEL DEPLOY MODAL ==================== -->
+  <div class="modal-backdrop ai-deploy-backdrop" id="ai-deploy-modal" hidden>
+    <div class="modal-sheet narrow" id="ai-deploy-sheet">
+      <div class="modal-header">
+        <div>
+          <h3 id="dep-title">一键下载并自动部署模型</h3>
+          <p class="modal-sub" id="dep-sub">检测到该模型尚未部署，点击下方按钮将全自动完成环境配置与模型下载</p>
+        </div>
+        <button type="button" class="icon-circle-sm" id="btn-dep-x" title="关闭">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M18 6L6 18M6 6l12 12"/></svg>
+        </button>
+      </div>
+
+      <div class="modal-body" style="display:flex;flex-direction:column;gap:11px;">
+        <div class="dep-model-card">
+          <div class="ed-inline-between">
+            <strong id="dep-model-name" style="font-size:13.5px;"></strong>
+            <span class="ai-hw-chip" id="dep-size-chip"></span>
+          </div>
+          <div class="ed-model-desc" id="dep-model-desc"></div>
+          <div class="dep-hw-banner" id="dep-hw-banner"></div>
+          <div class="ed-model-desc" id="dep-advice-note" style="color:var(--ink-2);"></div>
+        </div>
+
+        <div class="field-row" id="dep-mirror-row">
+          <label>下载源选择（支持断点续传，无需电脑安装 Python 或 Git）</label>
+          <select class="neu-select sm-sel" id="dep-mirror-sel">
+            <option value="auto">自动测速优选（国内自动切 HF-Mirror + 清华源）</option>
+            <option value="hf_mirror">国内高速镜像（HF-Mirror + 清华源）</option>
+            <option value="official">官方源（HuggingFace + PyPI）</option>
+          </select>
+        </div>
+
+        <div class="dep-progress-card" id="dep-progress-card" hidden>
+          <div class="dep-steps" id="dep-steps-list"></div>
+          <div class="dep-bar-row">
+            <div class="dep-bar-track"><div class="dep-bar-fill" id="dep-prog-fill"></div></div>
+            <strong class="dep-bar-pct" id="dep-prog-pct">0%</strong>
+          </div>
+          <div class="ed-inline-between" style="font-size:11.5px;color:var(--ink-2);">
+            <span id="dep-prog-msg" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">准备开始...</span>
+            <span id="dep-prog-stats" style="flex-shrink:0;font-variant-numeric:tabular-nums;"></span>
+          </div>
+          <pre class="dep-log-box" id="dep-log-box"></pre>
+        </div>
+
+        <div class="tip-banner ok" id="dep-done-banner" hidden></div>
+        <div class="tip-banner err" id="dep-err-banner" hidden></div>
+      </div>
+
+      <div class="modal-footer">
+        <span style="font-size:11px;color:var(--ink-3);" id="dep-foot-hint">部署完成后自动切换并立即可用，无需任何额外操作</span>
+        <div style="display:flex;gap:8px;">
+          <button type="button" class="neu-btn sm-btn" id="btn-dep-cancel">暂不部署</button>
+          <button type="button" class="neu-btn sm-btn" id="btn-dep-abort" hidden>取消部署</button>
+          <button type="button" class="cta-primary-btn sm-cta" id="btn-dep-start">立即一键下载部署</button>
+          <button type="button" class="cta-primary-btn sm-cta" id="btn-dep-done" hidden>完成并立即使用</button>
+        </div>
       </div>
     </div>
   </div>

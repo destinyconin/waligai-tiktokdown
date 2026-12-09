@@ -2,7 +2,7 @@
 
 基于 [yt-dlp](https://github.com/yt-dlp/yt-dlp) 封装的全平台视频与音频桌面客户端（Windows · Python + Edge WebView2），采用极简浅灰新拟态（Soft UI / Neumorphism）视觉风格，**下载安装包一键安装到桌面，双击直接使用，全程无需命令行**。
 
-## 核心特性（v1.0.7）
+## 核心特性（v1.1.0）
 
 - **独立「字幕编辑、声音克隆与音频分离工作台」**：
   - 顶部导航栏首位新增 **「字幕编辑」**，支持一键导入刚刚下载的视频、本机视频或 `.srt/.vtt` 字幕，内置本地流媒体预览播放器与 **四轨可视化时间线（视频轨 / 独立原音轨 / 字幕轨 / 克隆配音轨）**；
@@ -10,7 +10,10 @@
   - **自动检查语言 + 智能对齐 + 自动滚动跟随 + 逐句修错字**：支持本地 Whisper 自动检测人声语种与置信度，一键识别并自动对齐视频时间线，播放或点击任意字幕时右侧文本列表 **自动平滑滚动居中定位**，支持逐句修改文字、批量查找替换、拆分/合并与一键翻译；
   - **17 项专业字幕样式与特效（100% 所见即所得导出）**：完整分类支持 **字体（默认抖音美好体）、字号、样式（粗体/斜体/下划线）、颜色、字间距、行间距、对齐方式、缩放、等比缩放、位置（支持画面直接拖拽与居中吸附）、平面旋转、不透明度、描边、圆角背景、外发光、投影阴影、圆弧弯曲**，并内置 5 套一键风格预设与单句独立样式；
   - **原视频音频分离（FFmpeg + AI 人声/伴奏分离）**：除直接分离到时间线原音轨外，还在音频面板提供一键导出 MP3/WAV 及基于开源 [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) UVR MDX-NET 本地离线分离 **纯人声** 与 **纯伴奏（BGM）**，换配音时可只保留伴奏；
-  - **多模型高精度零样本声音克隆 & 语气语调增强 & 音画对齐合成**：上传 3~15 秒参考语音（保留完整原始动态与自然语调），支持自由切换 **ZipVoice 全量高保真版（FP32 · 16步）**、**ZipVoice Distill FP32**、**ZipVoice Distill INT8**、**Pocket TTS（高表现力英文）**，以及外部高表现力开源模型接口（**CosyVoice2/3 指令情感控制**、**GPT-SoVITS v2/v3**、**Fish-Speech / OpenAudio**）；内置 **推理步数 / CFG 引导强度**、**标点自然停顿分句** 与 **5 种语气情感风格（自动/活泼/沉稳/温柔/激情）**，支持输入任意文字或按字幕一键合成并对齐导出完整 MP4 视频。
+  - **全系列开源声音克隆 & 一键零门槛自动部署（适配无显卡 CPU 与 RTX 40/50 系显卡）**：
+    - 集成 **[bilibili/GPT-SoVITS](https://github.com/bilibili/GPT-SoVITS)**（`V5 Turbo` / `V5 Dev` / `V4` / `V3` / `V2 Pro Plus` / `V2 Pro` / `V2` 全版本）、**[index-tts/index-tts](https://github.com/index-tts/index-tts)**（`2.5` / `2.0` / `1.5` / `1.0` 全版本，支持情感解耦与时长控制）、**[QwenLM/Qwen3-TTS](https://github.com/QwenLM/Qwen3-TTS)**（`0.6B/1.7B Base` 3秒克隆、`0.6B/1.7B CustomVoice` 内置主播+情感指令、`1.7B VoiceDesign` 文字自由捏声线），以及内置 **ZipVoice（INT8 / FP32 / 原版全量）**、**Pocket TTS** 与外部 API 连接器；
+    - **零门槛一键部署弹窗**：选择任意尚未部署的语音模型或 Whisper 模型（`tiny / base / small / medium / large-v3-turbo / large-v3`）时，自动弹出部署窗口，显示硬件适配方案与实时下载/环境配置进度条（自动引导便携式 `uv` 隔离环境，**无需用户电脑安装 Python、Git 或 Conda**，自动优选国内 HF-Mirror + 清华镜像源并支持断点续传），部署至 100% 自动选中并立即可用；
+    - **自动硬件算力适配（无独显 CPU & NVIDIA RTX 40 / 50 系）**：自动通过 `nvidia-smi` 检测显卡架构与驱动版本——RTX 50 系（Blackwell `sm_120`）自动安装 PyTorch **CUDA 12.8 (`cu128`)** + `bfloat16`，Whisper 自动强制 `float16` 并配置 cuBLAS 12 / cuDNN 9 避开 Blackwell INT8 崩溃；RTX 40 系（Ada `sm_89`）按驱动版本自动匹配 `cu128/cu124`；无独显电脑自动安装轻量 PyTorch CPU 版与 `int8` 推理；偏好设置新增 **「AI 算力与模型」** 统一管理面板，支持一键切换设备策略、管理与卸载模型及释放显存/内存。
 - **全平台解析下载**：支持抖音（内置官方分享页无水印 1080P/720P 解析与 `v.douyin.com` 短链/口令识别）、YouTube（内置 `yt-dlp-ejs` + Node.js 求解支持 4K/2K/1080P）、B站、小红书、Instagram、TikTok 等 1000+ 站点。
 - **Edge Cookies 自动同步中心**：复用微软官方 Edge WebView2 `CookieManager` 接口，一键打开内置 Edge 窗口登录/加载目标站点，自动抓取并持久化保存全域名 Cookies（含 `HttpOnly`），启动与每次解析前自动刷新生效。
 - **yt-dlp 内核自动检查与热更新**：启动时自动检测 PyPI 最新版 `yt-dlp` 与 `yt-dlp-ejs`，支持在打包后的 `.exe` 中自动下载校验并热更新内核，一键重启即刻生效。
@@ -27,7 +30,7 @@
 
 ## 下载与安装（普通用户）
 
-1. 前往本仓库 [Releases](https://github.com/destinyconin/waligai-tiktokdown/releases) 下载最新版 `TikTokDown-Setup-v1.0.7.exe`。
+1. 前往本仓库 [Releases](https://github.com/destinyconin/waligai-tiktokdown/releases) 下载最新版 `TikTokDown-Setup-v1.1.0.exe`。
 2. 双击安装程序，点击「一键安装到桌面」（无需管理员权限）。
 3. 双击桌面 **`TikTok Down`** 图标即可使用。
 
@@ -41,7 +44,7 @@ pip install -r requirements.txt
 # 直接运行
 python main.py
 
-# 打包 TikTokDown.exe 与 TikTokDown-Setup-v1.0.7.exe 并安装到桌面
+# 打包 TikTokDown.exe 与 TikTokDown-Setup-v1.1.0.exe 并安装到桌面
 python build_exe.py --install
 ```
 

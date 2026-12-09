@@ -1266,23 +1266,62 @@
     ed.refAudioEl.play().catch(() => {});
   }
 
-  function renderVoiceModelsUI() {
+  function fmtMbSize(mb) {
+    const n = Number(mb) || 0;
+    if (n <= 0) return "";
+    return n >= 1000 ? `${(n / 1024).toFixed(1)}GB` : `${Math.round(n)}MB`;
+  }
+
+  function renderVoiceModelsUI(forceSelectId) {
     const sel = $("ed-tts-model-sel");
     if (!sel || !ed.voiceModels.length) return;
-    const prev = sel.value;
-    sel.innerHTML = ed.voiceModels
-      .map((m) => {
-        const tag = m.kind.startsWith("api_") ? " [开源API]" : m.ready ? " [已就绪]" : ` [需下载 ${m.size_mb}MB]`;
-        return `<option value="${esc(m.id)}">${esc(m.label)}${tag}</option>`;
+    const prev = forceSelectId || sel.value;
+
+    // Group models cleanly by engine family (<optgroup>)
+    const groupOrder = [];
+    const grouped = new Map();
+    ed.voiceModels.forEach((m) => {
+      const g = m.group || "声音克隆模型";
+      if (!grouped.has(g)) {
+        grouped.set(g, []);
+        groupOrder.push(g);
+      }
+      grouped.get(g).push(m);
+    });
+
+    sel.innerHTML = groupOrder
+      .map((g) => {
+        const opts = grouped
+          .get(g)
+          .map((m) => {
+            const tag = m.kind.startsWith("api_")
+              ? " [外部API]"
+              : m.ready
+                ? " [已就绪]"
+                : ` [未部署 · ${fmtMbSize(m.size_mb)}]`;
+            return `<option value="${esc(m.id)}">${esc(m.label)}${tag}</option>`;
+          })
+          .join("");
+        return `<optgroup label="${esc(g)}">${opts}</optgroup>`;
       })
       .join("");
+
     if (prev && ed.voiceModels.some((m) => m.id === prev)) {
       sel.value = prev;
     } else {
-      // Prefer ZipVoice Base FP32 if already cached, else keep cached INT8 ready immediately
-      const base = ed.voiceModels.find((m) => m.id === "zipvoice_base" && m.ready);
-      const fp32 = ed.voiceModels.find((m) => m.id === "zipvoice_distill_fp32" && m.ready);
-      sel.value = (base && base.id) || (fp32 && fp32.id) || "zipvoice_distill_int8";
+      const readyPref =
+        ed.voiceModels.find((m) => m.id === "gptsovits_v5turbo" && m.ready) ||
+        ed.voiceModels.find((m) => m.id === "indextts_2_5" && m.ready) ||
+        ed.voiceModels.find((m) => m.id === "qwen3_1_7b_base" && m.ready) ||
+        ed.voiceModels.find((m) => m.id === "zipvoice_base" && m.ready) ||
+        ed.voiceModels.find((m) => m.id === "zipvoice_distill_int8" && m.ready) ||
+        ed.voiceModels.find((m) => m.ready) ||
+        ed.voiceModels[0];
+      if (readyPref) sel.value = readyPref.id;
+    }
+    const cur = ed.voiceModels.find((m) => m.id === sel.value);
+    if (cur && (cur.ready || cur.kind.startsWith("api_"))) {
+      ed.lastReadyVoiceModel = cur.id;
     }
     syncVoiceModelDetails();
   }
@@ -1293,24 +1332,66 @@
     const m = ed.voiceModels.find((x) => x.id === sel.value) || ed.voiceModels[0];
     if (!m) return;
     const isApi = m.kind.startsWith("api_");
+    const isOnnx = m.kind === "local_zipvoice" || m.kind === "local_pocket";
+    const isGsv = m.kind === "managed_gptsovits";
+    const isQwenCustom = m.kind === "managed_qwen3" && m.variant === "custom";
+    const isQwenDesign = m.kind === "managed_qwen3" && m.variant === "design";
+    const supportsInstruct = !!m.supports_instruct || m.id === "cosyvoice_api";
+    const needsRef = m.needs_ref_voice !== false;
+
     $("ed-tts-model-desc").textContent = m.desc || "";
-    $("ed-local-tts-tune").hidden = isApi;
+    const hwBadge = $("ed-tts-hw-badge");
+    if (hwBadge) {
+      const adv = m.advice || { level: "ok", badge: "已适配本机硬件" };
+      hwBadge.textContent = m.ready && !isApi ? `已就绪 · ${adv.badge}` : adv.badge;
+      hwBadge.className = `ai-hw-chip ${adv.level === "warn" ? "warn" : "ok"}`;
+    }
+
+    $("ed-local-tts-tune").hidden = !(isOnnx || isGsv);
+    const cfgField = $("ed-cfg-field");
+    if (cfgField) cfgField.hidden = !isOnnx;
+
+    $("ed-qwen-speaker-box").hidden = !isQwenCustom;
+    $("ed-qwen-design-box").hidden = !isQwenDesign;
+    $("ed-instruct-box").hidden = !supportsInstruct;
     $("ed-api-opts-box").hidden = !isApi;
+
+    const voiceSel = $("ed-tts-voice-sel");
+    if (voiceSel) voiceSel.disabled = !needsRef;
+
     const dlBtn = $("ed-btn-dl-voice-model");
     if (dlBtn) {
       dlBtn.hidden = isApi || !!m.ready;
-      dlBtn.textContent = `预下载模型 (${m.size_mb}MB)`;
+      dlBtn.disabled = false;
+      dlBtn.textContent = `一键部署 (${fmtMbSize(m.size_mb)})`;
     }
     if (isApi) {
       const urlInp = $("ed-tts-api-url");
       if (urlInp && !urlInp.dataset.userEdited) urlInp.value = m.default_url || "";
       else if (urlInp && !urlInp.value) urlInp.value = m.default_url || "";
-    } else {
+    } else if (isOnnx || isGsv) {
       $("ed-tts-steps").value = m.default_steps || 8;
       $("lbl-tts-steps").textContent = m.default_steps || 8;
       $("ed-tts-cfg").value = m.default_guidance ?? 1.0;
       $("lbl-tts-cfg").textContent = Number(m.default_guidance ?? 1.0).toFixed(2);
     }
+  }
+
+  function promptDeployVoiceModel(modelId, fallbackId) {
+    if (!window.TikTokDownAI || !window.TikTokDownAI.openDeployModal) return;
+    window.TikTokDownAI.openDeployModal("voice", modelId, {
+      onSuccess: () => {
+        ed.lastReadyVoiceModel = modelId;
+        renderVoiceModelsUI(modelId);
+      },
+      onCancel: () => {
+        const fb = fallbackId || ed.lastReadyVoiceModel || "zipvoice_distill_int8";
+        if (ed.voiceModels.some((x) => x.id === fb)) {
+          $("ed-tts-model-sel").value = fb;
+        }
+        syncVoiceModelDetails();
+      },
+    });
   }
 
   function collectTtsParams() {
@@ -1322,6 +1403,8 @@
       guidance_scale: Number($("ed-tts-cfg").value) || 1.0,
       prosody_style: $("ed-tts-prosody").value || "auto",
       instruct_text: ($("ed-tts-instruct").value || "").trim(),
+      speaker: ($("ed-qwen-speaker-sel") && $("ed-qwen-speaker-sel").value) || "Vivian",
+      voice_design: ($("ed-qwen-design-inp") && $("ed-qwen-design-inp").value.trim()) || "",
       api_url: ($("ed-tts-api-url").value || "").trim(),
       api_key: ($("ed-tts-api-key").value || "").trim(),
     };
@@ -2002,27 +2085,30 @@
       }
     });
 
-    // --- Wire High-Precision Voice Models & Prosody Controls ---
+    // --- Wire High-Precision Voice Models & Auto-Deploy Popup ---
     $("ed-tts-model-sel").addEventListener("change", () => {
+      const mid = $("ed-tts-model-sel").value;
+      const m = ed.voiceModels.find((x) => x.id === mid);
       const urlInp = $("ed-tts-api-url");
-      if (urlInp) {
-        const m = ed.voiceModels.find((x) => x.id === $("ed-tts-model-sel").value);
-        if (m && m.default_url) urlInp.value = m.default_url;
-      }
+      if (urlInp && m && m.default_url) urlInp.value = m.default_url;
       syncVoiceModelDetails();
+      if (m && !m.kind.startsWith("api_") && !m.ready) {
+        promptDeployVoiceModel(m.id, ed.lastReadyVoiceModel || "zipvoice_distill_int8");
+      } else if (m) {
+        ed.lastReadyVoiceModel = m.id;
+      }
     });
     $("ed-tts-steps").addEventListener("input", (e) => { $("lbl-tts-steps").textContent = e.target.value; });
     $("ed-tts-cfg").addEventListener("input", (e) => { $("lbl-tts-cfg").textContent = Number(e.target.value).toFixed(2); });
-    $("ed-btn-dl-voice-model").addEventListener("click", async () => {
-      if (!api()) return;
+    $("ed-btn-dl-voice-model").addEventListener("click", () => {
       const mid = $("ed-tts-model-sel").value;
-      const btn = $("ed-btn-dl-voice-model");
-      btn.disabled = true;
-      btn.textContent = "下载中...";
-      const r = await api().studio_download_voice_model(mid);
-      if (r && r.ok) toast("开始下载高精度声音克隆模型（支持断点续传），进度见底部状态栏...");
-      else { btn.disabled = false; syncVoiceModelDetails(); toast((r && r.error) || "下载失败"); }
+      if (mid) promptDeployVoiceModel(mid, ed.lastReadyVoiceModel || "zipvoice_distill_int8");
     });
+    if ($("ed-btn-open-ai-settings")) {
+      $("ed-btn-open-ai-settings").addEventListener("click", () => {
+        if (window.TikTokDownAI) window.TikTokDownAI.openAiSettings();
+      });
+    }
 
     // --- Wire Speech Synthesis & Audio-Video Alignment ---
     $("ed-tts-voice-sel").addEventListener("change", renderVoiceLibrary);
@@ -2035,32 +2121,46 @@
     });
     $("ed-btn-gen-tts").addEventListener("click", async () => {
       if (!api()) return;
+      const params = collectTtsParams();
+      const spec = ed.voiceModels.find((m) => m.id === params.model_id);
+      if (spec && !spec.kind.startsWith("api_") && !spec.ready) {
+        promptDeployVoiceModel(spec.id, ed.lastReadyVoiceModel || "zipvoice_distill_int8");
+        return;
+      }
+      const needsRef = !spec || spec.needs_ref_voice !== false;
       const vid = $("ed-tts-voice-sel").value;
       const txt = $("ed-tts-text").value.trim();
-      if (!vid) { toast("请先上传参考语音并保存一个音色"); return; }
-      if (!txt) { toast("请输入想用克隆音色生成的文字"); return; }
+      if (needsRef && !vid) { toast("请先上传参考语音并保存一个音色"); return; }
+      if (!txt) { toast("请输入想生成的配音文字"); return; }
       const off = ed.media ? Math.max(0, $("ed-video").currentTime || 0) : 0;
       const r = await api().studio_synthesize_speech({
         voice_id: vid,
         text: txt,
         offset_sec: off,
-        ...collectTtsParams(),
+        ...params,
       });
-      if (r && r.ok) toast("正在用所选精度模型生成克隆配音，请看底部进度...");
+      if (r && r.ok) toast("正在用所选精度模型生成配音，请看底部进度...");
       else toast((r && r.error) || "生成失败");
     });
     $("ed-btn-gen-batch-tts").addEventListener("click", async () => {
       if (!api()) return;
+      const params = collectTtsParams();
+      const spec = ed.voiceModels.find((m) => m.id === params.model_id);
+      if (spec && !spec.kind.startsWith("api_") && !spec.ready) {
+        promptDeployVoiceModel(spec.id, ed.lastReadyVoiceModel || "zipvoice_distill_int8");
+        return;
+      }
+      const needsRef = !spec || spec.needs_ref_voice !== false;
       const vid = $("ed-tts-voice-sel").value;
-      if (!vid) { toast("请先保存一个克隆音色"); return; }
+      if (needsRef && !vid) { toast("请先保存一个克隆音色"); return; }
       if (!ed.cues.length) { toast("请先识别或添加字幕后再批量生成对齐配音"); return; }
       const r = await api().studio_synthesize_subtitles({
         voice_id: vid,
         cues: ed.cues,
         auto_fit_timing: true,
-        ...collectTtsParams(),
+        ...params,
       });
-      if (r && r.ok) toast("正在按字幕时间线批量生成克隆配音...");
+      if (r && r.ok) toast("正在按字幕时间线批量生成配音...");
       else toast((r && r.error) || "启动批量配音失败");
     });
 
@@ -2217,6 +2317,8 @@
       ed.voices = data.voices || [];
       ed.voiceModels = data.voice_models || [];
       ed.prosodyStyles = data.prosody_styles || [];
+      ed.qwen3Speakers = data.qwen3_speakers || [];
+      ed.hardware = data.hardware || null;
 
       if (ed.fonts.length) {
         $("st-font").innerHTML = ed.fonts.map((f) => `<option value="${esc(f.id)}">${esc(f.label)}</option>`).join("");
@@ -2230,10 +2332,23 @@
       if (ed.prosodyStyles.length) {
         $("ed-tts-prosody").innerHTML = ed.prosodyStyles.map((p) => `<option value="${esc(p.id)}">${esc(p.label)}</option>`).join("");
       }
+      if (ed.qwen3Speakers.length && $("ed-qwen-speaker-sel")) {
+        $("ed-qwen-speaker-sel").innerHTML = ed.qwen3Speakers
+          .map((s) => `<option value="${esc(s.id)}">${esc(s.label)}</option>`)
+          .join("");
+      }
       renderVoiceModelsUI();
       syncStyleControlsToUI();
       renderVoiceLibrary();
       renderTimeline();
+    },
+
+    syncCatalogs(data) {
+      if (data && data.hardware) ed.hardware = data.hardware;
+      if (data && data.voice_models && data.voice_models.length) {
+        ed.voiceModels = data.voice_models;
+        renderVoiceModelsUI();
+      }
     },
 
     onTabActivated() {

@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parent
 DIST = ROOT / "dist"
 BUILD = ROOT / "build"
 APP_DIST = DIST / "TikTokDown"
-APP_VERSION = "1.0.7"
+APP_VERSION = "1.1.0"
 SETUP_NAME = f"TikTokDown-Setup-v{APP_VERSION}"
 
 
@@ -37,6 +37,7 @@ def build_app() -> None:
         "--name", "TikTokDown",
         "--icon", str(icon),
         "--add-data", f"{ROOT / 'videdown' / 'web'};videdown/web",
+        "--add-data", f"{ROOT / 'videdown' / 'engine_workers'};videdown/engine_workers",
         "--add-data", f"{icon};assets",
         "--collect-all", "webview",
         "--collect-all", "clr_loader",
