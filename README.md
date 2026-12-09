@@ -2,8 +2,14 @@
 
 基于 [yt-dlp](https://github.com/yt-dlp/yt-dlp) 封装的全平台视频与音频桌面客户端（Windows · Python + Edge WebView2），采用极简浅灰新拟态（Soft UI / Neumorphism）视觉风格，**下载安装包一键安装到桌面，双击直接使用，全程无需命令行**。
 
-## 核心特性（v1.0.5）
+## 核心特性（v1.0.6）
 
+- **独立「字幕编辑、声音克隆与音频分离工作台」**：
+  - 顶部导航栏首位新增 **「字幕编辑」**，支持一键导入刚刚下载的视频、本机视频或 `.srt/.vtt` 字幕，内置本地流媒体预览播放器与三轨可视化时间线（原音轨波形 / 字幕时间线 / 克隆配音轨）；
+  - **自动检查语言 + 智能对齐 + 逐句修错字**：支持本地 Whisper 自动检测人声语种与置信度，一键识别并自动对齐视频时间线，支持逐句修改文字、批量查找替换、拆分/合并与一键翻译；
+  - **17 项专业字幕样式与特效（100% 所见即所得导出）**：完整分类支持 **字体（默认抖音美好体）、字号、样式（粗体/斜体/下划线）、颜色、字间距、行间距、对齐方式、缩放、等比缩放、位置（支持画面直接拖拽与居中吸附）、平面旋转、不透明度、描边、圆角背景、外发光、投影阴影、圆弧弯曲**，并内置 5 套一键风格预设与单句独立样式；
+  - **原视频音频分离（FFmpeg + AI 人声/伴奏分离）**：支持一键分离原视频完整音频（MP3/WAV），并集成开源 [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) UVR MDX-NET 本地离线分离 **纯人声** 与 **纯伴奏（BGM）**，换配音时可只保留伴奏；
+  - **零样本声音克隆 & 音色库 & 音画对齐合成**：上传 3~15 秒参考语音（或直接从当前视频/分离人声截取），基于开源 `sherpa-onnx` **ZipVoice-Int8** 本地零样本克隆并永久保存音色；输入任意中英文文字（或按全部字幕一键批量生成）合成克隆配音，在时间线自由拖拽或调节偏移/语速/音量完成音画对齐后，一键合成导出完整成品 MP4 视频。
 - **全平台解析下载**：支持抖音（内置官方分享页无水印 1080P/720P 解析与 `v.douyin.com` 短链/口令识别）、YouTube（内置 `yt-dlp-ejs` + Node.js 求解支持 4K/2K/1080P）、B站、小红书、Instagram、TikTok 等 1000+ 站点。
 - **Edge Cookies 自动同步中心**：复用微软官方 Edge WebView2 `CookieManager` 接口，一键打开内置 Edge 窗口登录/加载目标站点，自动抓取并持久化保存全域名 Cookies（含 `HttpOnly`），启动与每次解析前自动刷新生效。
 - **yt-dlp 内核自动检查与热更新**：启动时自动检测 PyPI 最新版 `yt-dlp` 与 `yt-dlp-ejs`，支持在打包后的 `.exe` 中自动下载校验并热更新内核，一键重启即刻生效。
@@ -20,7 +26,7 @@
 
 ## 下载与安装（普通用户）
 
-1. 前往本仓库 [Releases](https://github.com/destinyconin/waligai-tiktokdown/releases) 下载最新版 `TikTokDown-Setup-v1.0.5.exe`。
+1. 前往本仓库 [Releases](https://github.com/destinyconin/waligai-tiktokdown/releases) 下载最新版 `TikTokDown-Setup-v1.0.6.exe`。
 2. 双击安装程序，点击「一键安装到桌面」（无需管理员权限）。
 3. 双击桌面 **`TikTok Down`** 图标即可使用。
 
@@ -48,10 +54,13 @@ python build_exe.py --install
 | `videdown/edge_cookies.py` | Edge Cookies 自动同步、Netscape 合并与持久化 |
 | `videdown/subtitles.py` | 本地 Whisper AI 语音识别、多语种批量翻译、字幕重定时与 DouyinSans 硬字幕烧录 |
 | `videdown/phash_tool.py` | 基于 `aetilius/pHash` 的图像/视频 DCT + 音频 Bark 感知哈希计算、FFmpeg 镜像与闭环改哈希 |
+| `videdown/media_server.py` | 仅绑定本机的 HTTP 206 Range 流媒体服务，支持编辑器内高清视频与音轨同步预览 |
+| `videdown/voice_studio.py` | 基于 `sherpa-onnx` 的 ZipVoice 零样本声音克隆、音色库管理与 UVR AI 人声/伴奏分离 |
+| `videdown/studio_export.py` | 视频/音频波形解析与 FFmpeg 高保真透明字幕图层 + 多音轨对齐合成导出引擎 |
 | `videdown/updater.py` | `yt-dlp` / `yt-dlp-ejs` 自动检测与运行期纯 Python 轮子热更新 |
 | `videdown/options.py` | 动态清晰度分组与 yt-dlp 参数构建 |
 | `videdown/bridge.py` | Python ↔ WebView2 JS 通信桥 |
 | `videdown/storage.py` | 设置、历史、收藏持久化与旧目录无缝迁移 |
-| `videdown/web/` | 新拟态前端界面（`index.html` / `styles.css` / `app.js`） |
+| `videdown/web/` | 新拟态前端界面（`index.html` / `styles.css` / `app.js` / `editor.js`） |
 | `installer_app.py` | 独立 Windows GUI 安装向导 |
 | `build_exe.py` | PyInstaller 一键打包脚本 |

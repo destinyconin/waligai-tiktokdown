@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parent
 DIST = ROOT / "dist"
 BUILD = ROOT / "build"
 APP_DIST = DIST / "TikTokDown"
-APP_VERSION = "1.0.5"
+APP_VERSION = "1.0.6"
 SETUP_NAME = f"TikTokDown-Setup-v{APP_VERSION}"
 
 
@@ -45,11 +45,13 @@ def build_app() -> None:
         "--collect-all", "faster_whisper",
         "--collect-all", "ctranslate2",
         "--collect-all", "onnxruntime",
+        "--collect-all", "sherpa_onnx",
         "--collect-all", "tokenizers",
         "--collect-submodules", "yt_dlp",
         "--hidden-import", "yt_dlp",
         "--hidden-import", "yt_dlp_ejs",
         "--hidden-import", "faster_whisper",
+        "--hidden-import", "sherpa_onnx",
         "--exclude-module", "av",
         "--exclude-module", "PySide6",
         "--exclude-module", "shiboken6",

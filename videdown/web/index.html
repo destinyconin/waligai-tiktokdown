@@ -20,7 +20,7 @@
         </div>
         <div class="brand-text">
           <span class="brand-name">TIKTOK DOWN</span>
-          <div class="twin-badge" title="TikTok Down v1.0.5">
+          <div class="twin-badge" title="TikTok Down v1.0.6">
             <span>TT</span><span>DL</span>
           </div>
         </div>
@@ -28,6 +28,9 @@
 
       <div class="header-right">
         <nav class="nav-track" role="tablist" aria-label="主导航">
+          <button class="nav-pill" data-tab="editor" role="tab" aria-selected="false">
+            <span>字幕编辑</span>
+          </button>
           <button class="nav-pill active" data-tab="download" role="tab" aria-selected="true">
             <span>解析下载</span>
           </button>
@@ -55,6 +58,534 @@
         </button>
       </div>
     </header>
+
+    <!-- ==================== VIEW 0: SUBTITLE & VOICE STUDIO ==================== -->
+    <main class="editor-view view-panel" id="view-editor">
+      <!-- Top Studio Action Bar -->
+      <div class="ed-toolbar">
+        <div class="ed-toolbar-left">
+          <button type="button" class="cta-primary-btn xs-cta" id="ed-btn-add-media">
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+            <span>添加素材</span>
+          </button>
+          <div class="ed-media-chip" id="ed-media-chip" hidden>
+            <span class="ed-media-dot"></span>
+            <span class="ed-media-name" id="ed-media-name">未添加素材</span>
+            <span class="ed-media-spec" id="ed-media-spec"></span>
+          </div>
+        </div>
+
+        <div class="ed-toolbar-mid">
+          <select class="mini-select ed-lang-select" id="ed-lang-select" title="语音识别语言（默认自动检测）">
+            <option value="auto">自动检测语言</option>
+          </select>
+          <button type="button" class="neu-btn xs-btn" id="ed-btn-detect-lang" title="使用本地 AI 快速检测视频人声语言">自动检查语言</button>
+          <span class="soft-tag ed-lang-badge" id="ed-lang-badge" hidden></span>
+          <button type="button" class="neu-btn xs-btn ed-accent-btn" id="ed-btn-asr" title="本地 AI 识别语音并自动对齐到视频时间线">
+            <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="22"/></svg>
+            <span>开始识别字幕</span>
+          </button>
+          <button type="button" class="neu-btn xs-btn" id="ed-btn-quick-extract" title="分离并导出原视频里的完整音频 (MP3)">分离原音频</button>
+        </div>
+
+        <div class="ed-toolbar-right">
+          <button type="button" class="neu-btn xs-btn" id="ed-btn-export-srt" title="导出编辑后的 .srt 字幕文件">导出 SRT</button>
+          <button type="button" class="cta-primary-btn xs-cta" id="ed-btn-export-video" title="将视频、当前所有字幕特效与对齐音轨合成为完整成品视频">
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+            <span>生成整体视频</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- Studio Split Body -->
+      <div class="ed-body">
+        <!-- LEFT: Video Preview Stage + Transport + 3-Track Timeline -->
+        <section class="panel-shell ed-left-panel">
+          <div class="ed-stage-box" id="ed-stage-box">
+            <div class="ed-stage-inner" id="ed-stage-inner">
+              <video id="ed-video" playsinline preload="auto" hidden></video>
+              <canvas id="ed-sub-canvas" hidden></canvas>
+              <div class="ed-drag-hint" id="ed-drag-hint" hidden>拖拽字幕可自由调整位置</div>
+            </div>
+            <div class="ed-stage-empty" id="ed-stage-empty">
+              <div class="dial-emblem small" aria-hidden="true">
+                <div class="dial-tick t1"></div><div class="dial-tick t2"></div>
+                <div class="dial-tick t3"></div><div class="dial-tick t4"></div>
+                <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8"><polygon points="8 5 19 12 8 19 8 5"/></svg>
+              </div>
+              <div class="empty-title">添加视频素材开始字幕与配音剪辑</div>
+              <div class="empty-sub">支持一键导入刚刚下载的视频或本机视频，实时预览 17 项字幕特效、分离音轨与声音克隆对齐</div>
+              <button type="button" class="cta-primary-btn sm-cta" id="ed-btn-empty-add" style="margin-top:4px;">+ 添加视频素材</button>
+            </div>
+            <audio id="ed-stem-audio" preload="auto" hidden></audio>
+          </div>
+
+          <!-- Transport Controls -->
+          <div class="ed-transport">
+            <div class="ed-trans-left">
+              <button type="button" class="icon-circle-sm" id="ed-btn-play" title="播放 / 暂停 (空格)">
+                <svg id="ed-icon-play" viewBox="0 0 24 24" width="14" height="14" fill="currentColor"><polygon points="7 5 19 12 7 19 7 5"/></svg>
+                <svg id="ed-icon-pause" viewBox="0 0 24 24" width="14" height="14" fill="currentColor" hidden><rect x="6" y="5" width="4" height="14" rx="1"/><rect x="14" y="5" width="4" height="14" rx="1"/></svg>
+              </button>
+              <button type="button" class="icon-circle-sm" id="ed-btn-prev-cue" title="跳到上一句字幕">
+                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>
+              </button>
+              <button type="button" class="icon-circle-sm" id="ed-btn-next-cue" title="跳到下一句字幕">
+                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>
+              </button>
+              <span class="ed-timecode" id="ed-timecode">00:00.00 / 00:00.00</span>
+            </div>
+            <div class="ed-trans-right">
+              <button type="button" class="text-pill-btn" id="ed-btn-add-cue-here" title="在当前播放头位置新增一段字幕">+ 当前帧插字幕</button>
+              <button type="button" class="text-pill-btn" id="ed-btn-split-cue" title="在当前播放头处拆分选中的字幕">拆分字幕</button>
+              <div class="ed-zoom-group">
+                <button type="button" class="text-pill-btn" id="ed-btn-zoom-out" title="缩小时间轴">−</button>
+                <span class="ed-zoom-lbl" id="ed-zoom-lbl">100%</span>
+                <button type="button" class="text-pill-btn" id="ed-btn-zoom-in" title="放大时间轴">+</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- 3-Track Synchronized Visual Timeline -->
+          <div class="ed-timeline-shell">
+            <div class="ed-tl-labels">
+              <div class="ed-tl-ruler-corner">时间线</div>
+              <div class="ed-tl-label">
+                <span>原音轨</span>
+                <span class="ed-tl-sub-tag" id="ed-tl-orig-tag">原声</span>
+              </div>
+              <div class="ed-tl-label">
+                <span>字幕轨</span>
+                <span class="ed-tl-sub-tag" id="ed-tl-sub-count">0 条</span>
+              </div>
+              <div class="ed-tl-label">
+                <span>克隆配音</span>
+                <span class="ed-tl-sub-tag" id="ed-tl-voice-count">0 段</span>
+              </div>
+            </div>
+            <div class="ed-tl-scroll" id="ed-tl-scroll">
+              <div class="ed-tl-canvas" id="ed-tl-canvas">
+                <div class="ed-tl-ruler" id="ed-tl-ruler"></div>
+                <div class="ed-tl-track" id="ed-tl-track-orig">
+                  <div class="ed-wave-wrap" id="ed-orig-wave"></div>
+                </div>
+                <div class="ed-tl-track" id="ed-tl-track-subs"></div>
+                <div class="ed-tl-track" id="ed-tl-track-voice"></div>
+                <div class="ed-playhead" id="ed-playhead"><div class="ed-playhead-cap"></div></div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- RIGHT: 3-Tab Inspector (Subtitle Cues / 17 Style Effects / Voice Cloning & Audio) -->
+        <aside class="panel-shell ed-right-panel">
+          <div class="ed-right-tabs" role="tablist">
+            <button type="button" class="ed-rtab active" data-etab="cues">字幕文本</button>
+            <button type="button" class="ed-rtab" data-etab="style">样式特效</button>
+            <button type="button" class="ed-rtab" data-etab="voice">声音克隆 &amp; 音频</button>
+          </div>
+
+          <!-- TAB 1: CUE LIST EDITOR (Fix Typos & Timing) -->
+          <div class="etab-pane active" id="etab-cues">
+            <div class="ed-cue-tools">
+              <button type="button" class="text-pill-btn" id="ed-btn-new-cue">+ 新增一句</button>
+              <button type="button" class="text-pill-btn" id="ed-btn-toggle-find">查找替换</button>
+              <button type="button" class="text-pill-btn" id="ed-btn-toggle-tr">翻译字幕</button>
+              <button type="button" class="text-pill-btn" id="ed-btn-import-srt">导入 SRT</button>
+              <button type="button" class="text-pill-btn" id="ed-btn-clear-cues" style="margin-left:auto;">清空</button>
+            </div>
+
+            <!-- Collapsible Find & Replace Bar -->
+            <div class="ed-sub-drawer" id="ed-find-drawer" hidden>
+              <input type="text" class="neu-input sm-inp" id="ed-find-inp" placeholder="查找错别字..." />
+              <input type="text" class="neu-input sm-inp" id="ed-replace-inp" placeholder="替换为..." />
+              <button type="button" class="neu-btn xs-btn" id="ed-btn-do-replace">全部替换</button>
+            </div>
+
+            <!-- Collapsible Translate Bar -->
+            <div class="ed-sub-drawer" id="ed-tr-drawer" hidden>
+              <select class="mini-select" id="ed-tr-lang"></select>
+              <select class="mini-select" id="ed-tr-mode">
+                <option value="bilingual">双语</option>
+                <option value="translated">仅译文</option>
+              </select>
+              <button type="button" class="neu-btn xs-btn" id="ed-btn-do-translate">开始翻译</button>
+            </div>
+
+            <div class="ed-cue-list" id="ed-cue-list"></div>
+            <div class="ed-cue-empty" id="ed-cue-empty">
+              <div class="empty-title">暂无字幕片段</div>
+              <div class="empty-sub">点击上方「开始识别字幕」自动识别并对齐时间线，或点击「导入 SRT / 新增一句」手动编辑</div>
+            </div>
+          </div>
+
+          <!-- TAB 2: ALL 17 SUBTITLE STYLE & EFFECT CONTROLS -->
+          <div class="etab-pane" id="etab-style">
+            <!-- Quick Presets + Scope -->
+            <div class="ed-style-top">
+              <div class="ed-presets-row">
+                <button type="button" class="text-pill-btn" data-st-preset="douyin">抖音爆款</button>
+                <button type="button" class="text-pill-btn" data-st-preset="clean">极简白字</button>
+                <button type="button" class="text-pill-btn" data-st-preset="neon">霓虹发光</button>
+                <button type="button" class="text-pill-btn" data-st-preset="cinema">黑底电影</button>
+                <button type="button" class="text-pill-btn" data-st-preset="arc">弧形艺术</button>
+                <button type="button" class="text-pill-btn" id="ed-btn-reset-style">重置</button>
+              </div>
+              <div class="ed-scope-row">
+                <label class="ed-inline-check">
+                  <input type="checkbox" id="st-per-cue-mode" />
+                  <span>仅修改当前选中字幕样式（不勾选则同步应用到全部字幕）</span>
+                </label>
+              </div>
+            </div>
+
+            <div class="ed-style-scroll">
+              <!-- Category 1: 基础文字 (字体、字号、样式、颜色、字间距、行间距、对齐方式) -->
+              <div class="ed-prop-card">
+                <div class="ed-prop-head">
+                  <span class="ed-prop-title">基础文字</span>
+                  <span class="ed-prop-tags">字体 · 字号 · 样式 · 颜色 · 间距 · 对齐</span>
+                </div>
+                <div class="ed-grid-2">
+                  <div class="ed-field">
+                    <label>字体</label>
+                    <select class="neu-select sm-sel" id="st-font"></select>
+                  </div>
+                  <div class="ed-field">
+                    <label>字号 <strong id="lbl-st-size">54</strong> px</label>
+                    <input type="range" class="neu-range" id="st-size" min="16" max="140" step="1" />
+                  </div>
+                </div>
+                <div class="ed-grid-2">
+                  <div class="ed-field">
+                    <label>样式</label>
+                    <div class="ed-seg-group">
+                      <button type="button" class="ed-seg-btn" id="st-bold" title="粗体"><b>B</b></button>
+                      <button type="button" class="ed-seg-btn" id="st-italic" title="斜体"><i>I</i></button>
+                      <button type="button" class="ed-seg-btn" id="st-underline" title="下划线"><u>U</u></button>
+                    </div>
+                  </div>
+                  <div class="ed-field">
+                    <label>对齐方式</label>
+                    <div class="ed-seg-group">
+                      <button type="button" class="ed-seg-btn" data-st-align="left">左</button>
+                      <button type="button" class="ed-seg-btn active" data-st-align="center">中</button>
+                      <button type="button" class="ed-seg-btn" data-st-align="right">右</button>
+                    </div>
+                  </div>
+                </div>
+                <div class="ed-field">
+                  <label>颜色</label>
+                  <div class="color-row">
+                    <input type="color" class="neu-color" id="st-color" value="#ffffff" />
+                    <div class="swatch-group" data-ed-swatch="st-color">
+                      <button type="button" class="swatch" data-hex="#FFFFFF" style="background:#FFFFFF" title="纯白"></button>
+                      <button type="button" class="swatch" data-hex="#FFE64D" style="background:#FFE64D" title="抖音黄"></button>
+                      <button type="button" class="swatch" data-hex="#5CE1E6" style="background:#5CE1E6" title="清透青"></button>
+                      <button type="button" class="swatch" data-hex="#FF7EA5" style="background:#FF7EA5" title="甜酷粉"></button>
+                      <button type="button" class="swatch" data-hex="#FF914D" style="background:#FF914D" title="活力橙"></button>
+                      <button type="button" class="swatch" data-hex="#1C1E24" style="background:#1C1E24" title="曜石黑"></button>
+                    </div>
+                  </div>
+                </div>
+                <div class="ed-grid-2">
+                  <div class="ed-field">
+                    <label>字间距 <strong id="lbl-st-ls">0</strong> px</label>
+                    <input type="range" class="neu-range" id="st-letter-spacing" min="-4" max="30" step="0.5" />
+                  </div>
+                  <div class="ed-field">
+                    <label>行间距 <strong id="lbl-st-lh">1.25</strong>x</label>
+                    <input type="range" class="neu-range" id="st-line-height" min="0.85" max="2.4" step="0.05" />
+                  </div>
+                </div>
+              </div>
+
+              <!-- Category 2: 变换与排布 (缩放、等比缩放、位置、平面旋转、不透明度、弯曲) -->
+              <div class="ed-prop-card">
+                <div class="ed-prop-head">
+                  <span class="ed-prop-title">变换与排布</span>
+                  <span class="ed-prop-tags">缩放 · 位置 · 旋转 · 不透明度 · 弯曲</span>
+                </div>
+                <div class="ed-inline-between">
+                  <span class="ed-mini-lbl">缩放设置</span>
+                  <label class="ed-inline-check">
+                    <input type="checkbox" id="st-lock-scale" checked />
+                    <span>等比缩放</span>
+                  </label>
+                </div>
+                <div class="ed-grid-2">
+                  <div class="ed-field">
+                    <label>水平缩放 X <strong id="lbl-st-sx">100</strong>%</label>
+                    <input type="range" class="neu-range" id="st-scale-x" min="20" max="260" step="1" />
+                  </div>
+                  <div class="ed-field">
+                    <label>垂直缩放 Y <strong id="lbl-st-sy">100</strong>%</label>
+                    <input type="range" class="neu-range" id="st-scale-y" min="20" max="260" step="1" />
+                  </div>
+                </div>
+                <div class="ed-grid-2">
+                  <div class="ed-field">
+                    <label>位置 X <strong id="lbl-st-px">50</strong>%</label>
+                    <input type="range" class="neu-range" id="st-pos-x" min="5" max="95" step="0.5" />
+                  </div>
+                  <div class="ed-field">
+                    <label>位置 Y <strong id="lbl-st-py">84</strong>%</label>
+                    <input type="range" class="neu-range" id="st-pos-y" min="5" max="95" step="0.5" />
+                  </div>
+                </div>
+                <div class="ed-pos-presets">
+                  <button type="button" class="text-pill-btn" data-st-pos="50,86">底部</button>
+                  <button type="button" class="text-pill-btn" data-st-pos="50,74">中下方</button>
+                  <button type="button" class="text-pill-btn" data-st-pos="50,50">居中</button>
+                  <button type="button" class="text-pill-btn" data-st-pos="50,15">顶部</button>
+                </div>
+                <div class="ed-grid-2">
+                  <div class="ed-field">
+                    <label>平面旋转 <strong id="lbl-st-rot">0</strong>°</label>
+                    <input type="range" class="neu-range" id="st-rotation" min="-180" max="180" step="1" />
+                  </div>
+                  <div class="ed-field">
+                    <label>不透明度 <strong id="lbl-st-op">100</strong>%</label>
+                    <input type="range" class="neu-range" id="st-opacity" min="0" max="100" step="1" />
+                  </div>
+                </div>
+                <div class="ed-effect-row">
+                  <label class="ed-inline-check">
+                    <input type="checkbox" class="neu-switch sm-sw" id="st-curve-on" />
+                    <strong>弯曲（弧形文字）</strong>
+                  </label>
+                  <span class="ed-val-chip" id="lbl-st-curve">0°</span>
+                </div>
+                <div class="ed-field" id="st-curve-body">
+                  <input type="range" class="neu-range" id="st-curve-angle" min="-180" max="180" step="2" />
+                </div>
+              </div>
+
+              <!-- Category 3: 描边与背景 -->
+              <div class="ed-prop-card">
+                <div class="ed-prop-head">
+                  <span class="ed-prop-title">描边与背景</span>
+                </div>
+                <div class="ed-effect-row">
+                  <label class="ed-inline-check">
+                    <input type="checkbox" class="neu-switch sm-sw" id="st-stroke-on" checked />
+                    <strong>描边</strong>
+                  </label>
+                  <div class="color-row">
+                    <input type="color" class="neu-color sm-col" id="st-stroke-color" value="#12141a" />
+                    <span class="ed-val-chip">粗细 <strong id="lbl-st-sw">5</strong></span>
+                  </div>
+                </div>
+                <input type="range" class="neu-range" id="st-stroke-width" min="0" max="20" step="0.5" />
+
+                <div class="ed-divider"></div>
+
+                <div class="ed-effect-row">
+                  <label class="ed-inline-check">
+                    <input type="checkbox" class="neu-switch sm-sw" id="st-bg-on" />
+                    <strong>背景底框</strong>
+                  </label>
+                  <input type="color" class="neu-color sm-col" id="st-bg-color" value="#0e1016" />
+                </div>
+                <div class="ed-grid-3">
+                  <div class="ed-field">
+                    <label>透明度 <strong id="lbl-st-bgo">60</strong>%</label>
+                    <input type="range" class="neu-range" id="st-bg-opacity" min="5" max="100" step="1" />
+                  </div>
+                  <div class="ed-field">
+                    <label>圆角 <strong id="lbl-st-bgr">12</strong></label>
+                    <input type="range" class="neu-range" id="st-bg-radius" min="0" max="36" step="1" />
+                  </div>
+                  <div class="ed-field">
+                    <label>边距 <strong id="lbl-st-bgp">14</strong></label>
+                    <input type="range" class="neu-range" id="st-bg-pad" min="2" max="36" step="1" />
+                  </div>
+                </div>
+              </div>
+
+              <!-- Category 4: 发光与阴影 -->
+              <div class="ed-prop-card">
+                <div class="ed-prop-head">
+                  <span class="ed-prop-title">发光与阴影</span>
+                </div>
+                <div class="ed-effect-row">
+                  <label class="ed-inline-check">
+                    <input type="checkbox" class="neu-switch sm-sw" id="st-glow-on" />
+                    <strong>发光（外辉光）</strong>
+                  </label>
+                  <div class="color-row">
+                    <input type="color" class="neu-color sm-col" id="st-glow-color" value="#ffe64d" />
+                    <span class="ed-val-chip">强度 <strong id="lbl-st-gb">18</strong></span>
+                  </div>
+                </div>
+                <input type="range" class="neu-range" id="st-glow-blur" min="2" max="50" step="1" />
+
+                <div class="ed-divider"></div>
+
+                <div class="ed-effect-row">
+                  <label class="ed-inline-check">
+                    <input type="checkbox" class="neu-switch sm-sw" id="st-shadow-on" checked />
+                    <strong>阴影</strong>
+                  </label>
+                  <input type="color" class="neu-color sm-col" id="st-shadow-color" value="#000000" />
+                </div>
+                <div class="ed-grid-2">
+                  <div class="ed-field">
+                    <label>模糊 <strong id="lbl-st-shb">8</strong></label>
+                    <input type="range" class="neu-range" id="st-shadow-blur" min="0" max="32" step="1" />
+                  </div>
+                  <div class="ed-field">
+                    <label>不透明度 <strong id="lbl-st-sho">65</strong>%</label>
+                    <input type="range" class="neu-range" id="st-shadow-opacity" min="5" max="100" step="1" />
+                  </div>
+                </div>
+                <div class="ed-grid-2">
+                  <div class="ed-field">
+                    <label>水平偏移 X <strong id="lbl-st-shx">2</strong></label>
+                    <input type="range" class="neu-range" id="st-shadow-x" min="-24" max="24" step="1" />
+                  </div>
+                  <div class="ed-field">
+                    <label>垂直偏移 Y <strong id="lbl-st-shy">4</strong></label>
+                    <input type="range" class="neu-range" id="st-shadow-y" min="-24" max="24" step="1" />
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- TAB 3: VOICE CLONING, SAVED VOICES, ALIGNMENT & AUDIO SEPARATION -->
+          <div class="etab-pane" id="etab-voice">
+            <div class="ed-style-scroll">
+              <!-- Card 1: Original Video Audio Separation -->
+              <div class="ed-prop-card">
+                <div class="ed-prop-head">
+                  <span class="ed-prop-title">原视频音频分离</span>
+                  <span class="ed-prop-tags">FFmpeg 提取 · AI 人声/伴奏分离</span>
+                </div>
+                <div class="ed-btn-row">
+                  <button type="button" class="neu-btn xs-btn" id="ed-btn-sep-mp3">导出原音 MP3</button>
+                  <button type="button" class="neu-btn xs-btn" id="ed-btn-sep-wav">导出原音 WAV</button>
+                  <button type="button" class="neu-btn xs-btn ed-accent-btn" id="ed-btn-sep-uvr">AI 分离人声 + 伴奏</button>
+                </div>
+                <div class="ed-sep-stems" id="ed-sep-stems" hidden>
+                  <span class="phash-badge ok">已分离</span>
+                  <button type="button" class="text-pill-btn" id="ed-btn-save-vocals">保存人声 WAV</button>
+                  <button type="button" class="text-pill-btn" id="ed-btn-save-bgm">保存纯伴奏 WAV</button>
+                  <button type="button" class="text-pill-btn" id="ed-btn-clone-from-vocals">用分离人声克隆</button>
+                </div>
+                <div class="ed-field" style="margin-top:4px;">
+                  <label>原视频音轨输出模式（换配音时选「纯伴奏」可保留背景音乐）</label>
+                  <div class="ed-seg-group">
+                    <button type="button" class="ed-seg-btn active" data-orig-mode="original">原声</button>
+                    <button type="button" class="ed-seg-btn" data-orig-mode="bgm">仅伴奏</button>
+                    <button type="button" class="ed-seg-btn" data-orig-mode="vocals">仅人声</button>
+                    <button type="button" class="ed-seg-btn" data-orig-mode="mute">静音</button>
+                  </div>
+                </div>
+                <div class="ed-field">
+                  <label>原音轨音量 <strong id="lbl-orig-vol">100</strong>%</label>
+                  <input type="range" class="neu-range" id="ed-orig-vol" min="0" max="200" step="2" value="100" />
+                </div>
+              </div>
+
+              <!-- Card 2: Voice Cloning & Saved Voice Library -->
+              <div class="ed-prop-card">
+                <div class="ed-prop-head">
+                  <span class="ed-prop-title">声音克隆 &amp; 音色库</span>
+                  <span class="ed-prop-tags">ZipVoice 本地离线零样本克隆</span>
+                </div>
+                <div class="ed-btn-row">
+                  <button type="button" class="neu-btn xs-btn" id="ed-btn-upload-voice">上传参考语音 (3~15秒)</button>
+                  <button type="button" class="neu-btn xs-btn" id="ed-btn-sample-from-video">从当前视频截取参考</button>
+                </div>
+
+                <!-- Voice Reference Staging Box -->
+                <div class="ed-voice-stage" id="ed-voice-stage" hidden>
+                  <div class="ed-inline-between">
+                    <span class="ed-mini-lbl" id="ed-ref-info">参考音频已就绪</span>
+                    <button type="button" class="text-pill-btn" id="ed-btn-play-ref">▶ 试听样本</button>
+                  </div>
+                  <div class="ed-field">
+                    <label>参考音频对应文字（AI 已自动识别，可修正错字提升克隆相似度）</label>
+                    <textarea class="ed-textarea" id="ed-ref-text" rows="2" placeholder="输入参考语音中说的话..."></textarea>
+                  </div>
+                  <div class="field-inline">
+                    <input type="text" class="neu-input sm-inp" id="ed-voice-name-inp" placeholder="给该音色起个名字，如：主播男声" />
+                    <button type="button" class="cta-primary-btn xs-cta" id="ed-btn-save-voice">保存音色</button>
+                  </div>
+                </div>
+
+                <div class="ed-voice-lib-head">
+                  <span class="ed-mini-lbl">已保存音色（<span id="ed-voice-count">0</span>）</span>
+                </div>
+                <div class="ed-voice-list" id="ed-voice-list"></div>
+              </div>
+
+              <!-- Card 3: Synthesize Cloned Speech & Align to Video -->
+              <div class="ed-prop-card">
+                <div class="ed-prop-head">
+                  <span class="ed-prop-title">音色合成配音 &amp; 音画对齐</span>
+                </div>
+                <div class="ed-grid-2">
+                  <div class="ed-field">
+                    <label>使用已保存音色</label>
+                    <select class="neu-select sm-sel" id="ed-tts-voice-sel"></select>
+                  </div>
+                  <div class="ed-field">
+                    <label>合成语速 <strong id="lbl-tts-speed">1.00</strong>x</label>
+                    <input type="range" class="neu-range" id="ed-tts-speed" min="0.7" max="1.5" step="0.05" value="1.0" />
+                  </div>
+                </div>
+                <div class="ed-field">
+                  <div class="ed-inline-between">
+                    <label>输入配音文字（支持中英文）</label>
+                    <button type="button" class="text-pill-btn" id="ed-btn-fill-from-subs">填入全部字幕</button>
+                  </div>
+                  <textarea class="ed-textarea" id="ed-tts-text" rows="3" placeholder="输入想用克隆音色朗读的文案..."></textarea>
+                </div>
+                <div class="ed-btn-row">
+                  <button type="button" class="cta-primary-btn xs-cta" id="ed-btn-gen-tts" style="flex:1;">用选中音色生成音频</button>
+                  <button type="button" class="neu-btn xs-btn" id="ed-btn-gen-batch-tts" title="按当前每条字幕时间线批量生成克隆配音并自动对齐">按字幕批量配音对齐</button>
+                </div>
+
+                <!-- Selected Voice Clip Alignment Inspector -->
+                <div class="ed-clip-inspector" id="ed-clip-inspector" hidden>
+                  <div class="ed-inline-between">
+                    <strong class="ed-prop-title" id="ed-sel-clip-title">当前选中配音对齐</strong>
+                    <div style="display:flex;gap:5px;">
+                      <button type="button" class="text-pill-btn" id="ed-btn-clip-align-here">对齐到播放头</button>
+                      <button type="button" class="text-pill-btn" id="ed-btn-clip-fit-vid">匹配视频时长</button>
+                      <button type="button" class="text-pill-btn" id="ed-btn-clip-export">导出WAV</button>
+                      <button type="button" class="text-pill-btn" id="ed-btn-clip-del">删除</button>
+                    </div>
+                  </div>
+                  <div class="ed-grid-3">
+                    <div class="ed-field">
+                      <label>起始偏移(秒)</label>
+                      <input type="number" class="neu-input sm-inp" id="ed-clip-offset" min="0" step="0.05" value="0" />
+                    </div>
+                    <div class="ed-field">
+                      <label>变速 <strong id="lbl-clip-spd">1.00</strong>x</label>
+                      <input type="range" class="neu-range" id="ed-clip-speed" min="0.6" max="1.6" step="0.02" value="1.0" />
+                    </div>
+                    <div class="ed-field">
+                      <label>音量 <strong id="lbl-clip-vol">100</strong>%</label>
+                      <input type="range" class="neu-range" id="ed-clip-vol" min="0" max="200" step="2" value="100" />
+                    </div>
+                  </div>
+                  <div class="ed-field">
+                    <label>拖动微调起始位置（也可直接在下方「克隆配音」时间线拖拽音块）</label>
+                    <input type="range" class="neu-range" id="ed-clip-offset-range" min="0" max="60" step="0.05" value="0" />
+                  </div>
+                </div>
+
+                <div class="ed-clips-list" id="ed-clips-list"></div>
+              </div>
+            </div>
+          </div>
+        </aside>
+      </div>
+    </main>
 
     <!-- ==================== VIEW 1: DOWNLOAD WORKSPACE ==================== -->
     <main class="workspace view-panel active" id="view-download">
@@ -1036,6 +1567,35 @@
     </div>
   </div>
 
+  <!-- ==================== STUDIO ADD MEDIA MODAL ==================== -->
+  <div class="modal-backdrop" id="studio-media-modal" hidden>
+    <div class="modal-sheet">
+      <div class="modal-header">
+        <div>
+          <h3>添加剪辑素材</h3>
+          <p class="modal-sub">一键载入刚刚下载的视频，或选择电脑中任意本地视频文件</p>
+        </div>
+        <button class="icon-circle-sm" id="btn-close-studio-media" title="关闭">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M18 6L6 18M6 6l12 12"/></svg>
+        </button>
+      </div>
+      <div class="modal-body" style="display:flex;flex-direction:column;gap:12px;">
+        <div class="ed-media-modal-actions">
+          <button type="button" class="cta-primary-btn sm-cta" id="btn-studio-pick-local">选择电脑本地视频...</button>
+          <button type="button" class="neu-btn sm-btn" id="btn-studio-pick-srt">导入 .srt / .vtt 字幕</button>
+        </div>
+        <div>
+          <div class="format-col-title" style="margin-bottom:8px;">最近下载的视频（点击直接载入预览）</div>
+          <div class="ed-recent-list" id="ed-recent-media-list"></div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <span style="font-size:11.5px;color:var(--ink-3);">载入视频后若同目录已有同名 .srt 字幕会自动提示加载</span>
+        <button class="neu-btn sm-btn" id="btn-cancel-studio-media">关闭</button>
+      </div>
+    </div>
+  </div>
+
   <!-- ==================== ERROR DETAIL MODAL ==================== -->
   <div class="modal-backdrop" id="error-modal" hidden>
     <div class="modal-sheet narrow">
@@ -1063,5 +1623,6 @@
   <div class="toast-stack" id="toast-stack"></div>
 
   <script src="app.js"></script>
+  <script src="editor.js"></script>
 </body>
 </html>

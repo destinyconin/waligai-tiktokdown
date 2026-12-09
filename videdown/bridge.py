@@ -22,6 +22,7 @@ from .edge_cookies import (
     sync_from_webview2,
 )
 from .engine import DownloadEngine, extract_urls, load_thumb_data_uri
+from .media_server import LocalMediaServer
 from .options import (
     BROWSERS,
     CONTAINERS,
@@ -34,17 +35,38 @@ from .options import (
 )
 from .phash_tool import compare_media_phash, compute_media_phash, process_media_ffmpeg
 from .storage import JsonListStore, Settings, app_data_dir, default_download_dir, disk_space_info
+from .studio_export import export_studio_srt, export_studio_video, probe_media_info
 from .subtitles import (
     SUBTITLE_FONTS,
     TRANSLATE_TARGETS,
+    WHISPER_LANG_LABELS,
     WHISPER_MODELS,
+    Cue,
     burn_srt_into_video,
+    detect_media_language,
     embed_srt_into_video,
+    find_downloaded_subtitles,
+    parse_subtitle_file,
     transcribe_video_to_srt,
     translate_subtitle_file,
+    write_srt,
 )
 from .updater import check_ytdlp_update as _check_ytdlp_update
 from .updater import install_ytdlp_update as _install_ytdlp_update
+from .voice_studio import (
+    delete_voice_profile,
+    export_stem_file,
+    extract_original_audio,
+    get_studio_model_status,
+    list_voice_profiles,
+    prepare_voice_reference,
+    rename_voice_profile,
+    save_voice_profile,
+    separate_vocals_and_bgm,
+    studio_cache_dir,
+    synthesize_subtitles_batch,
+    synthesize_with_voice,
+)
 
 
 def _read_windows_clipboard() -> str:
@@ -124,6 +146,7 @@ class AppBridge:
         self.settings = Settings.load()
         self.history = JsonListStore("history.json", max_items=300)
         self.favorites = JsonListStore("favorites.json", max_items=300)
+        self.media_server = LocalMediaServer()
         self.engine = DownloadEngine(self.settings, self.history, self._push_event)
         self.engine.log(
             "app",
@@ -195,7 +218,21 @@ class AppBridge:
             "translate_targets": TRANSLATE_TARGETS,
             "whisper_models": WHISPER_MODELS,
             "subtitle_fonts": SUBTITLE_FONTS,
+            "whisper_langs": [{"code": "auto", "label": "自动检测语言"}]
+            + [{"code": k, "label": v} for k, v in WHISPER_LANG_LABELS.items()],
+            "voices": self._hydrate_voices(list_voice_profiles()),
+            "studio_models": get_studio_model_status(),
         }
+
+    def _hydrate_voices(self, voices: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        out = []
+        for v in voices:
+            item = dict(v)
+            wp = str(item.get("wav_path") or "")
+            if wp and os.path.isfile(wp):
+                item["audio_url"] = self.media_server.register(wp)
+            out.append(item)
+        return out
 
     def trigger_startup_update_check(self) -> dict[str, Any]:
         if self._startup_check_done or not self.settings.auto_check_ytdlp_update:
@@ -847,6 +884,478 @@ class AppBridge:
         self.engine.clear_logs()
         return {"ok": True}
 
+    # --------------------------------------------------------------- Subtitle & Voice Cloning Studio
+    def studio_list_recent_media(self) -> dict[str, Any]:
+        """Return recently downloaded videos from task queue and download history for 1-click import."""
+        vid_exts = {".mp4", ".mkv", ".mov", ".webm", ".m4v", ".avi"}
+        seen: set[str] = set()
+        items: list[dict[str, Any]] = []
+
+        def add_candidate(rec: dict[str, Any], source: str) -> None:
+            fp = str(rec.get("filepath") or "").strip()
+            if not fp or not os.path.isfile(fp):
+                return
+            ext = os.path.splitext(fp)[1].lower()
+            if ext not in vid_exts:
+                return
+            norm = os.path.normcase(os.path.normpath(fp))
+            if norm in seen:
+                return
+            seen.add(norm)
+            thumb = rec.get("thumb_data") or ""
+            if not thumb and rec.get("thumb_path"):
+                thumb = load_thumb_data_uri(str(rec.get("thumb_path")))
+            items.append({
+                "filepath": os.path.normpath(fp),
+                "name": os.path.basename(fp),
+                "title": str(rec.get("title") or os.path.basename(fp)),
+                "quality_tag": str(rec.get("quality_tag") or ext.lstrip(".").upper()),
+                "duration_str": str(rec.get("duration_str") or ""),
+                "size_text": str(rec.get("size_text") or ""),
+                "thumb_data": thumb,
+                "source": source,
+                "created_at": int(rec.get("created_at") or 0),
+            })
+
+        for t in self.engine.list_tasks():
+            if t.get("state") == "finished":
+                add_candidate(t, "queue")
+        for h in self.history.all():
+            add_candidate(h, "history")
+
+        return {"ok": True, "items": items[:30]}
+
+    def studio_pick_video(self) -> dict[str, Any]:
+        if not self._window:
+            return {"ok": False}
+        res = self._window.create_file_dialog(
+            webview.FileDialog.OPEN,
+            directory=self.settings.output_dir or default_download_dir(),
+            file_types=(
+                "视频文件 (*.mp4;*.mkv;*.mov;*.webm;*.m4v;*.avi)",
+                "所有文件 (*.*)",
+            ),
+        )
+        if not res:
+            return {"ok": False, "cancelled": True}
+        return self.studio_load_video(os.path.normpath(res[0]))
+
+    def studio_load_video(self, filepath: str) -> dict[str, Any]:
+        fp = str(filepath or "").strip()
+        if not fp or not os.path.isfile(fp):
+            return {"ok": False, "error": "视频文件不存在或已被移动"}
+        ff = find_ffmpeg(self.settings)
+        if not ff:
+            return {"ok": False, "error": "未检测到 FFmpeg，请先配置 FFmpeg 路径"}
+        info = probe_media_info(fp, ff, with_peaks=True)
+        if not info.get("ok"):
+            return info
+        info["url"] = self.media_server.register(fp)
+
+        # Check if a matching .srt already exists alongside the video
+        existing_cues: list[dict[str, Any]] = []
+        existing_srt = ""
+        subs = find_downloaded_subtitles(fp)
+        if subs:
+            try:
+                parsed = parse_subtitle_file(subs[0])
+                if parsed:
+                    existing_srt = str(subs[0])
+                    existing_cues = [
+                        {"id": i + 1, "start_ms": c.start_ms, "end_ms": c.end_ms, "text": c.text}
+                        for i, c in enumerate(parsed)
+                    ]
+            except Exception:
+                pass
+        info["existing_srt"] = existing_srt
+        info["existing_cues"] = existing_cues
+        self.engine.log("app", f"字幕编辑加载素材：{info['name']} ({info['width']}x{info['height']}, {info['duration']}s)", "[字幕编辑] ")
+        return info
+
+    def studio_import_srt(self) -> dict[str, Any]:
+        if not self._window:
+            return {"ok": False}
+        res = self._window.create_file_dialog(
+            webview.FileDialog.OPEN,
+            directory=self.settings.output_dir or default_download_dir(),
+            file_types=("字幕文件 (*.srt;*.vtt)", "所有文件 (*.*)"),
+        )
+        if not res:
+            return {"ok": False, "cancelled": True}
+        from pathlib import Path as _P
+        sp = _P(res[0])
+        cues = parse_subtitle_file(sp)
+        if not cues:
+            return {"ok": False, "error": "未能从该字幕文件解析出有效时间轴字幕"}
+        return {
+            "ok": True,
+            "name": sp.name,
+            "path": str(sp),
+            "cues": [
+                {"id": i + 1, "start_ms": c.start_ms, "end_ms": c.end_ms, "text": c.text}
+                for i, c in enumerate(cues)
+            ],
+        }
+
+    def studio_detect_language(self, video_path: str) -> dict[str, Any]:
+        fp = str(video_path or "").strip()
+        if not fp or not os.path.isfile(fp):
+            return {"ok": False, "error": "请先添加视频素材"}
+        ff = find_ffmpeg(self.settings)
+
+        def worker() -> None:
+            self._push_event("studio_progress", {"percent": 20, "message": "正在自动检测视频人声语言..."})
+            res = detect_media_language(
+                fp,
+                ffmpeg_bin=ff,
+                model_size=self.settings.whisper_model or "base",
+                proxy=self.settings.proxy,
+            )
+            if res.get("ok"):
+                self.engine.log(
+                    "app",
+                    f"自动检测语言：{res['label']} ({int(res['probability'] * 100)}%)",
+                    "[字幕编辑] ",
+                )
+            self._push_event("studio_lang_detected", res)
+
+        threading.Thread(target=worker, daemon=True).start()
+        return {"ok": True, "started": True}
+
+    def studio_recognize_subtitles(
+        self,
+        video_path: str,
+        language: str = "auto",
+        model_size: str = "",
+    ) -> dict[str, Any]:
+        fp = str(video_path or "").strip()
+        if not fp or not os.path.isfile(fp):
+            return {"ok": False, "error": "请先添加视频素材"}
+        ff = find_ffmpeg(self.settings)
+        mdl = (model_size or "").strip() or self.settings.whisper_model or "base"
+
+        def worker() -> None:
+            from pathlib import Path as _P
+            out_srt = studio_cache_dir() / f"asr_{int(time.time() * 1000)}.srt"
+            self.engine.log("app", f"开始识别字幕：{_P(fp).name} (语言={language}, 模型={mdl})", "[字幕编辑] ")
+            res = transcribe_video_to_srt(
+                fp,
+                ffmpeg_bin=ff,
+                model_size=mdl,
+                proxy=self.settings.proxy,
+                language=None if language in ("", "auto") else language,
+                out_srt=out_srt,
+                on_progress=lambda pct, msg: self._push_event("studio_progress", {"percent": pct, "message": msg}),
+            )
+            if res.get("ok"):
+                self.engine.log(
+                    "app",
+                    f"字幕识别完成：{res.get('language_label')} · 共 {res.get('cue_count')} 条并已对齐时间线",
+                    "[字幕编辑] ",
+                )
+            else:
+                self.engine.log("warning", res.get("error", "字幕识别失败"), "[字幕编辑] ")
+            self._push_event("studio_asr_done", res)
+
+        threading.Thread(target=worker, daemon=True).start()
+        return {"ok": True, "started": True}
+
+    def studio_translate_cues(
+        self,
+        cues: list[dict[str, Any]],
+        target_lang: str = "en",
+        mode: str = "bilingual",
+    ) -> dict[str, Any]:
+        if not cues:
+            return {"ok": False, "error": "当前没有可翻译的字幕"}
+
+        def worker() -> None:
+            tmp_in = studio_cache_dir() / f"tr_in_{int(time.time() * 1000)}.srt"
+            tmp_out = studio_cache_dir() / f"tr_out_{int(time.time() * 1000)}.srt"
+            try:
+                cue_objs = [
+                    Cue(
+                        max(0, int(c.get("start_ms", 0))),
+                        max(int(c.get("start_ms", 0)) + 200, int(c.get("end_ms", 1000))),
+                        str(c.get("text") or "").strip(),
+                    )
+                    for c in cues
+                    if str(c.get("text") or "").strip()
+                ]
+                write_srt(cue_objs, tmp_in)
+                res = translate_subtitle_file(
+                    tmp_in,
+                    target_lang=target_lang,
+                    mode=mode,
+                    proxy=self.settings.proxy,
+                    out_path=tmp_out,
+                    on_progress=lambda pct, msg: self._push_event("studio_progress", {"percent": pct, "message": msg}),
+                )
+                if res.get("ok"):
+                    parsed = parse_subtitle_file(tmp_out)
+                    self._push_event("studio_translate_done", {
+                        "ok": True,
+                        "cues": [
+                            {"id": i + 1, "start_ms": c.start_ms, "end_ms": c.end_ms, "text": c.text}
+                            for i, c in enumerate(parsed)
+                        ],
+                        "target_lang": target_lang,
+                        "mode": mode,
+                    })
+                else:
+                    self._push_event("studio_translate_done", res)
+            except Exception as e:
+                self._push_event("studio_translate_done", {"ok": False, "error": f"翻译异常：{e}"})
+            finally:
+                tmp_in.unlink(missing_ok=True)
+                tmp_out.unlink(missing_ok=True)
+
+        threading.Thread(target=worker, daemon=True).start()
+        return {"ok": True, "started": True}
+
+    def studio_export_srt(self, cues: list[dict[str, Any]], stem: str = "subtitle") -> dict[str, Any]:
+        return export_studio_srt(cues, self.settings.output_dir or default_download_dir(), stem or "subtitle")
+
+    # -- Audio Separation (FFmpeg + sherpa-onnx UVR)
+    def studio_extract_audio(self, video_path: str, fmt: str = "mp3") -> dict[str, Any]:
+        ff = find_ffmpeg(self.settings)
+        res = extract_original_audio(
+            video_path,
+            ff,
+            out_format=fmt,
+            out_dir=self.settings.output_dir or default_download_dir(),
+        )
+        if res.get("ok"):
+            self.engine.log("app", f"已分离原视频音频：{res['output_path']}", "[音频分离] ")
+        return res
+
+    def studio_separate_vocals(self, video_path: str) -> dict[str, Any]:
+        fp = str(video_path or "").strip()
+        if not fp or not os.path.isfile(fp):
+            return {"ok": False, "error": "请先添加视频素材"}
+        ff = find_ffmpeg(self.settings)
+
+        def worker() -> None:
+            self.engine.log("app", f"开始 AI 分离人声与伴奏：{os.path.basename(fp)}", "[音频分离] ")
+            res = separate_vocals_and_bgm(
+                fp,
+                ff,
+                proxy=self.settings.proxy,
+                on_progress=lambda pct, msg: self._push_event("studio_progress", {"percent": pct, "message": msg}),
+            )
+            if res.get("ok"):
+                res["vocals_url"] = self.media_server.register(res["vocals_path"])
+                res["bgm_url"] = self.media_server.register(res["bgm_path"])
+                res["studio_models"] = get_studio_model_status()
+                self.engine.log("app", "AI 人声与伴奏分离完成", "[音频分离] ")
+            else:
+                self.engine.log("error", res.get("error", "AI 音频分离失败"), "[音频分离] ")
+            self._push_event("studio_separate_done", res)
+
+        threading.Thread(target=worker, daemon=True).start()
+        return {"ok": True, "started": True}
+
+    def studio_export_stem(self, stem_path: str, source_stem: str, tag: str) -> dict[str, Any]:
+        res = export_stem_file(
+            stem_path,
+            self.settings.output_dir or default_download_dir(),
+            source_stem or "audio",
+            tag or "音频",
+        )
+        if res.get("ok"):
+            self.engine.log("app", f"已导出分离音轨：{res['output_path']}", "[音频分离] ")
+        return res
+
+    # -- Voice Cloning & Saved Voice Library (sherpa-onnx ZipVoice)
+    def studio_pick_voice_sample(self) -> dict[str, Any]:
+        if not self._window:
+            return {"ok": False}
+        res = self._window.create_file_dialog(
+            webview.FileDialog.OPEN,
+            directory=self.settings.output_dir or default_download_dir(),
+            file_types=(
+                "音频或视频文件 (*.wav;*.mp3;*.m4a;*.flac;*.ogg;*.aac;*.mp4;*.mkv;*.mov)",
+                "所有文件 (*.*)",
+            ),
+        )
+        if not res:
+            return {"ok": False, "cancelled": True}
+        fp = os.path.normpath(res[0])
+        return {"ok": True, "path": fp, "name": os.path.basename(fp)}
+
+    def studio_prepare_voice_sample(
+        self,
+        src_path: str,
+        start_sec: float = 0.0,
+        duration_sec: float = 12.0,
+    ) -> dict[str, Any]:
+        fp = str(src_path or "").strip()
+        if not fp or not os.path.isfile(fp):
+            return {"ok": False, "error": "请先上传一段参考语音"}
+        ff = find_ffmpeg(self.settings)
+
+        def worker() -> None:
+            res = prepare_voice_reference(
+                fp,
+                ff,
+                start_sec=float(start_sec or 0.0),
+                duration_sec=float(duration_sec or 12.0),
+                whisper_model=self.settings.whisper_model or "base",
+                proxy=self.settings.proxy,
+                on_progress=lambda pct, msg: self._push_event("studio_progress", {"percent": pct, "message": msg}),
+            )
+            if res.get("ok"):
+                res["audio_url"] = self.media_server.register(res["wav_path"])
+            self._push_event("studio_voice_ref_ready", res)
+
+        threading.Thread(target=worker, daemon=True).start()
+        return {"ok": True, "started": True}
+
+    def studio_save_voice(
+        self,
+        name: str,
+        wav_path: str,
+        prompt_text: str,
+        language: str = "zh",
+    ) -> dict[str, Any]:
+        res = save_voice_profile(name, wav_path, prompt_text, language)
+        if res.get("ok"):
+            res["voices"] = self._hydrate_voices(res["voices"])
+            if res.get("voice"):
+                res["voice"]["audio_url"] = self.media_server.register(res["voice"]["wav_path"])
+            self.engine.log("app", f"已保存克隆音色：{res['voice']['name']}", "[声音克隆] ")
+        return res
+
+    def studio_rename_voice(self, voice_id: str, new_name: str) -> dict[str, Any]:
+        res = rename_voice_profile(voice_id, new_name)
+        if res.get("ok"):
+            res["voices"] = self._hydrate_voices(res["voices"])
+        return res
+
+    def studio_delete_voice(self, voice_id: str) -> dict[str, Any]:
+        res = delete_voice_profile(voice_id)
+        if res.get("ok"):
+            res["voices"] = self._hydrate_voices(res["voices"])
+        return res
+
+    def studio_synthesize_speech(self, payload: dict[str, Any]) -> dict[str, Any]:
+        voice_id = str((payload or {}).get("voice_id") or "")
+        text = str((payload or {}).get("text") or "").strip()
+        speed = float((payload or {}).get("speed") or 1.0)
+        offset_sec = max(0.0, float((payload or {}).get("offset_sec") or 0.0))
+        if not voice_id or not text:
+            return {"ok": False, "error": "请选择保存的音色并输入要生成的文字"}
+        ff = find_ffmpeg(self.settings)
+
+        def worker() -> None:
+            self.engine.log("app", f"开始声音克隆合成（{len(text)} 字）...", "[声音克隆] ")
+            res = synthesize_with_voice(
+                voice_id,
+                text,
+                speed=speed,
+                proxy=self.settings.proxy,
+                ffmpeg_bin=ff,
+                on_progress=lambda pct, msg: self._push_event("studio_progress", {"percent": pct, "message": msg}),
+            )
+            if res.get("ok"):
+                clip = {
+                    "id": f"vc_{int(time.time() * 1000)}",
+                    "path": res["path"],
+                    "url": self.media_server.register(res["path"]),
+                    "voice_id": res["voice_id"],
+                    "voice_name": res["voice_name"],
+                    "text": res["text"],
+                    "duration": res["duration"],
+                    "offset_sec": round(offset_sec, 3),
+                    "speed": 1.0,
+                    "volume": 1.0,
+                    "peaks": res.get("peaks") or [],
+                }
+                self.engine.log("app", f"克隆语音生成完成（{clip['duration']}s）", "[声音克隆] ")
+                self._push_event("studio_tts_done", {
+                    "ok": True,
+                    "clip": clip,
+                    "studio_models": get_studio_model_status(),
+                })
+            else:
+                self.engine.log("error", res.get("error", "克隆合成失败"), "[声音克隆] ")
+                self._push_event("studio_tts_done", res)
+
+        threading.Thread(target=worker, daemon=True).start()
+        return {"ok": True, "started": True}
+
+    def studio_synthesize_subtitles(self, payload: dict[str, Any]) -> dict[str, Any]:
+        voice_id = str((payload or {}).get("voice_id") or "")
+        cues = (payload or {}).get("cues") or []
+        speed = float((payload or {}).get("speed") or 1.0)
+        auto_fit = bool((payload or {}).get("auto_fit_timing", True))
+        if not voice_id or not cues:
+            return {"ok": False, "error": "请先选择保存的音色并确保已有字幕列表"}
+        ff = find_ffmpeg(self.settings)
+
+        def worker() -> None:
+            self.engine.log("app", f"开始按 {len(cues)} 条字幕时间线批量生成克隆配音...", "[声音克隆] ")
+            res = synthesize_subtitles_batch(
+                voice_id,
+                cues,
+                speed=speed,
+                auto_fit_timing=auto_fit,
+                proxy=self.settings.proxy,
+                ffmpeg_bin=ff,
+                on_progress=lambda pct, msg: self._push_event("studio_progress", {"percent": pct, "message": msg}),
+            )
+            if res.get("ok"):
+                for clip in res["clips"]:
+                    clip["url"] = self.media_server.register(clip["path"])
+                res["studio_models"] = get_studio_model_status()
+                self.engine.log("app", f"批量字幕克隆配音完成（共 {len(res['clips'])} 段）", "[声音克隆] ")
+            else:
+                self.engine.log("error", res.get("error", "批量克隆配音失败"), "[声音克隆] ")
+            self._push_event("studio_tts_batch_done", res)
+
+        threading.Thread(target=worker, daemon=True).start()
+        return {"ok": True, "started": True}
+
+    def studio_export_audio_clip(self, clip_path: str, label: str = "克隆配音") -> dict[str, Any]:
+        return export_stem_file(
+            clip_path,
+            self.settings.output_dir or default_download_dir(),
+            label or "克隆配音",
+            "导出",
+        )
+
+    def studio_export_video(self, payload: dict[str, Any]) -> dict[str, Any]:
+        vp = str((payload or {}).get("video_path") or "").strip()
+        if not vp or not os.path.isfile(vp):
+            return {"ok": False, "error": "请先添加视频素材"}
+        ff = find_ffmpeg(self.settings)
+        if not ff:
+            return {"ok": False, "error": "未检测到 FFmpeg"}
+
+        def worker() -> None:
+            self.engine.log("app", f"开始导出字幕编辑成品视频：{os.path.basename(vp)}", "[字幕编辑] ")
+            res = export_studio_video(
+                video_path=vp,
+                ffmpeg_bin=ff,
+                out_dir=self.settings.output_dir or default_download_dir(),
+                subtitle_overlays=(payload or {}).get("subtitle_overlays") or [],
+                cues_for_srt=(payload or {}).get("cues") or [],
+                export_srt_alongside=bool((payload or {}).get("export_srt", True)),
+                orig_audio_mode=str((payload or {}).get("orig_audio_mode") or "original"),
+                orig_audio_path=str((payload or {}).get("orig_audio_path") or ""),
+                orig_audio_volume=float((payload or {}).get("orig_audio_volume", 1.0)),
+                voice_clips=(payload or {}).get("voice_clips") or [],
+                on_progress=lambda pct, msg: self._push_event("studio_export_progress", {"percent": pct, "message": msg}),
+            )
+            if res.get("ok"):
+                self.engine.log("app", f"成品视频导出完成：{res['output_path']}", "[字幕编辑] ")
+            else:
+                self.engine.log("error", res.get("error", "视频导出失败"), "[字幕编辑] ")
+            self._push_event("studio_export_done", res)
+
+        threading.Thread(target=worker, daemon=True).start()
+        return {"ok": True, "started": True}
+
     def shutdown(self) -> None:
         self._sync_stop.set()
         with self._sync_lock:
@@ -857,5 +1366,6 @@ class AppBridge:
                 sw.destroy()
             except Exception:
                 pass
+        self.media_server.shutdown()
         self.settings.save()
         self.engine.shutdown()

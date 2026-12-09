@@ -5,7 +5,7 @@
   const URL_RE = /https?:\/\/[^\s<>"'）】》\]]+/gi;
 
   const state = {
-    env: { ytdlp_version: "", ffmpeg_ok: true, ffmpeg_path: "", version: "1.0.5" },
+    env: { ytdlp_version: "", ffmpeg_ok: true, ffmpeg_path: "", version: "1.0.6" },
     settings: {},
     translateTargets: [],
     subtitleFonts: [],
@@ -435,7 +435,10 @@
       actionsHtml = `
         ${
           t.filepath
-            ? `<button class="task-micro-btn" data-action="play" data-tid="${t.id}" title="播放文件">
+            ? `<button class="task-micro-btn" data-action="edit-sub" data-tid="${t.id}" title="在字幕编辑工作台打开">
+                <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M7 13h5M7 16h10"/></svg>
+              </button>
+              <button class="task-micro-btn" data-action="play" data-tid="${t.id}" title="播放文件">
                 <svg viewBox="0 0 24 24" width="12" height="12" fill="currentColor"><polygon points="7 5 19 12 7 19 7 5"/></svg>
               </button>`
             : ""
@@ -518,6 +521,10 @@
     } else if (action === "play") {
       const r = await api().open_file(task.filepath);
       if (!r.ok) toast(r.error || "无法打开文件");
+    } else if (action === "edit-sub") {
+      if (window.TikTokDownStudio && task.filepath) {
+        window.TikTokDownStudio.openVideo(task.filepath);
+      }
     } else if (action === "reveal") {
       const r = await api().reveal_file(task.filepath, task.output_dir);
       if (!r.ok) toast(r.error || "无法打开目录");
@@ -568,7 +575,10 @@
         <div class="record-actions">
           ${
             h.filepath
-              ? `<button class="icon-circle-sm" data-h-act="play" data-id="${esc(h.id)}" title="打开文件">
+              ? `<button class="icon-circle-sm" data-h-act="edit-sub" data-id="${esc(h.id)}" title="在字幕编辑工作台打开">
+                  <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M7 13h5M7 16h10"/></svg>
+                </button>
+                <button class="icon-circle-sm" data-h-act="play" data-id="${esc(h.id)}" title="打开文件">
                   <svg viewBox="0 0 24 24" width="13" height="13" fill="currentColor"><polygon points="7 5 19 12 7 19 7 5"/></svg>
                 </button>`
               : ""
@@ -595,6 +605,10 @@
         if (act === "play") {
           const r = await api().open_file(item.filepath);
           if (!r.ok) toast(r.error || "文件不存在");
+        } else if (act === "edit-sub") {
+          if (window.TikTokDownStudio && item.filepath) {
+            window.TikTokDownStudio.openVideo(item.filepath);
+          }
         } else if (act === "reveal") {
           await api().reveal_file(item.filepath, item.output_dir);
         } else if (act === "redownload") {
@@ -705,7 +719,13 @@
     });
     if (tab === "history") renderHistory();
     if (tab === "favorites") renderFavorites();
+    if (tab === "editor" && window.TikTokDownStudio) window.TikTokDownStudio.onTabActivated();
   }
+
+  window.__appToast = toast;
+  window.__appSetFooter = setFooterStatus;
+  window.__appSetIdleFooter = setIdleFooter;
+  window.__appSwitchTab = switchTab;
 
   function loadUrlAndParse(url) {
     switchTab("download");
@@ -1292,6 +1312,9 @@
 
   // ------------------------------------------------------------------ backend events
   window.__onAppEvent = (name, payload) => {
+    if (window.TikTokDownStudio && window.TikTokDownStudio.handleEvent(name, payload)) {
+      return;
+    }
     if (name === "parse_progress") {
       if (!state.parsing) return;
       setFooterStatus({ text: payload.message || "正在解析...", percent: payload.percent, busy: true });
@@ -1961,6 +1984,7 @@
         $("error-modal").hidden = true;
         $("edge-modal").hidden = true;
         $("phash-modal").hidden = true;
+        if ($("studio-media-modal")) $("studio-media-modal").hidden = true;
       }
     });
   }
@@ -2013,6 +2037,7 @@
     renderQueue();
     renderEdgeCookies();
     setIdleFooter();
+    if (window.TikTokDownStudio) window.TikTokDownStudio.init(data);
 
     // Auto-check yt-dlp updates shortly after opening
     api().trigger_startup_update_check();

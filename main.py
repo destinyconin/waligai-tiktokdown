@@ -112,6 +112,29 @@ def main() -> int:
         passed = bool(res.get("ok") and (res.get("comparison") or {}).get("passed"))
         return 0 if passed else 1
 
+    # Internal self-test hook so frozen builds can verify sherpa-onnx UVR + ZipVoice voice cloning + media server
+    if len(sys.argv) >= 3 and sys.argv[1] == "--self-test-studio":
+        import json
+        import sherpa_onnx  # noqa: F401
+        from videdown.media_server import LocalMediaServer
+        from videdown.voice_studio import get_studio_model_status, list_voice_profiles
+
+        out_json = sys.argv[2]
+        ms = LocalMediaServer()
+        ms.start()
+        try:
+            st = {
+                "ok": True,
+                "sherpa_version": getattr(sherpa_onnx, "__version__", "ok"),
+                "models": get_studio_model_status(),
+                "voices_count": len(list_voice_profiles()),
+                "media_port": ms._port,
+            }
+            Path(out_json).write_text(json.dumps(st, ensure_ascii=False, indent=2), encoding="utf-8")
+            return 0
+        finally:
+            ms.shutdown()
+
     # Guard against None stdio in PyInstaller --windowed mode on Windows
     if sys.stdout is None:
         sys.stdout = open(os.devnull, "w", encoding="utf-8")

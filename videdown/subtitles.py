@@ -338,12 +338,84 @@ def _cues_from_segment(seg: Any) -> list[Cue]:
     return _split_long_cue(s_ms, e_ms, txt)
 
 
+WHISPER_LANG_LABELS: dict[str, str] = {
+    "zh": "中文",
+    "en": "English (英文)",
+    "ja": "日本語 (日文)",
+    "ko": "한국어 (韩文)",
+    "fr": "Français (法文)",
+    "de": "Deutsch (德文)",
+    "es": "Español (西班牙文)",
+    "ru": "Русский (俄文)",
+    "yue": "粤语",
+    "it": "Italiano (意大利文)",
+    "pt": "Português (葡萄牙文)",
+    "ar": "العربية (阿拉伯文)",
+    "th": "ไทย (泰文)",
+    "vi": "Tiếng Việt (越南文)",
+}
+
+
+def detect_media_language(
+    media_filepath: str | Path,
+    ffmpeg_bin: str = "",
+    model_size: str = "base",
+    proxy: str = "",
+) -> dict[str, Any]:
+    """Fast local language detection on the first 45s of media audio using Whisper."""
+    vp = Path(media_filepath)
+    if not vp.is_file():
+        return {"ok": False, "error": f"媒体文件不存在：{vp}"}
+    try:
+        model = _load_whisper_model(model_size, proxy=proxy)
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
+
+    tmp_dir = Path(tempfile.mkdtemp(prefix="ttd_lang_"))
+    try:
+        if not ffmpeg_bin:
+            from .options import find_ffmpeg
+            ffmpeg_bin = find_ffmpeg()
+        if not ffmpeg_bin:
+            return {"ok": False, "error": "未找到 FFmpeg"}
+        wav = tmp_dir / "sample.wav"
+        cmd = [
+            ffmpeg_bin, "-y", "-hide_banner", "-loglevel", "error",
+            "-i", str(vp), "-t", "45", "-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le",
+            str(wav),
+        ]
+        cf = subprocess.CREATE_NO_WINDOW if hasattr(subprocess, "CREATE_NO_WINDOW") else 0
+        r = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=cf, timeout=90)
+        if r.returncode != 0 or not wav.is_file() or wav.stat().st_size < 1000:
+            return {"ok": False, "error": "无法从该素材提取音轨进行语言检测"}
+        audio_input = _load_wav_as_float32(wav)
+        if len(audio_input) < 1600:
+            return {"ok": False, "error": "音频时长过短"}
+        lang, prob, all_probs = model.detect_language(audio_input, language_detection_segments=2)
+        top = [
+            {"code": code, "label": WHISPER_LANG_LABELS.get(code, code), "prob": round(float(p), 3)}
+            for code, p in (all_probs or [])[:5]
+        ]
+        return {
+            "ok": True,
+            "language": str(lang),
+            "label": WHISPER_LANG_LABELS.get(str(lang), str(lang)),
+            "probability": round(float(prob), 3),
+            "candidates": top,
+        }
+    except Exception as e:
+        return {"ok": False, "error": f"语言检测失败：{e}"}
+    finally:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+
+
 def transcribe_video_to_srt(
     video_filepath: str | Path,
     ffmpeg_bin: str = "",
     model_size: str = "base",
     proxy: str = "",
     context_hint: str = "",
+    language: str | None = None,
     out_srt: str | Path | None = None,
     on_progress: Callable[[int, str], None] | None = None,
 ) -> dict[str, Any]:
@@ -380,10 +452,15 @@ def transcribe_video_to_srt(
         if on_progress:
             on_progress(18, "正在 AI 识别视频语音...")
 
+        req_lang = (language or "").strip() or None
+        if req_lang in ("auto", "all"):
+            req_lang = None
+
         # Use word_timestamps=True + condition_on_previous_text=False + vad_filter=False so Whisper
         # NEVER drops subsequent sentences after sentence #1 even over loud BGM!
         segments, info = model.transcribe(
             audio_input,
+            language=req_lang,
             beam_size=5,
             vad_filter=False,
             condition_on_previous_text=False,
@@ -391,7 +468,8 @@ def transcribe_video_to_srt(
             no_speech_threshold=0.75,
         )
         total_dur = float(getattr(info, "duration", 0.0) or 0.0)
-        detected_lang = str(getattr(info, "language", "") or "auto")
+        detected_lang = str(getattr(info, "language", "") or req_lang or "auto")
+        lang_prob = round(float(getattr(info, "language_probability", 0.0) or 0.0), 3)
 
         cues: list[Cue] = []
         for seg in segments:
@@ -409,8 +487,6 @@ def transcribe_video_to_srt(
         if not cues:
             return {"ok": False, "no_speech": True, "error": "未在视频音轨中检测到清晰人声（可能为纯音乐或静音视频）"}
 
-        # If Whisper detected Chinese and produced Traditional characters, convert to Simplified via Edge/Google?
-        # Keep natural output as-is; if user translates to zh-CN/en/etc., translation handles target script cleanly.
         if out_srt is None:
             out_file = vp.with_name(f"{vp.stem}.{detected_lang}.srt")
         else:
@@ -423,7 +499,13 @@ def transcribe_video_to_srt(
             "ok": True,
             "output_path": str(out_file),
             "language": detected_lang,
+            "language_label": WHISPER_LANG_LABELS.get(detected_lang, detected_lang),
+            "language_probability": lang_prob,
             "cue_count": len(cues),
+            "cues": [
+                {"id": i + 1, "start_ms": c.start_ms, "end_ms": c.end_ms, "text": c.text}
+                for i, c in enumerate(cues)
+            ],
         }
     except Exception as e:
         return {"ok": False, "error": f"AI 语音识别失败：{e}"}
