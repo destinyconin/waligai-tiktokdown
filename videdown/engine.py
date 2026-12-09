@@ -6,6 +6,8 @@ import hashlib
 import optparse
 import os
 import re
+import shutil
+import tempfile
 import threading
 import time
 import traceback
@@ -298,6 +300,7 @@ class DownloadEngine:
         self.history = history
         self._emit = on_event
         self._lock = threading.RLock()
+        self._file_move_lock = threading.Lock()
         self._tasks: list[DownloadTask] = []
         self._next_id = 1
         self._logs: deque[dict[str, str]] = deque(maxlen=600)
@@ -648,8 +651,28 @@ class DownloadEngine:
                 if fp:
                     filepath = fp
 
+        # Whenever FFmpeg transforms (mirror / pHash) or subtitle post-processing are active,
+        # isolate the download in a clean per-task staging folder inside output_dir so:
+        #   1) yt-dlp ALWAYS fetches a fresh, untouched original instead of reusing a previous
+        #      mirrored/pHashed/subtitled file on disk (which would cause double-mirroring!).
+        #   2) Different runs of the same link produce distinct, non-clobbering filenames
+        #      (_镜像 / _改哈希 / _镜像_改哈希, plus (2), (3)... if repeated).
+        use_staging = bool(
+            task.video_mirror or task.phash_shift or task.write_subs or task.translate_subs
+        )
+        staging_dir: Path | None = None
+        run_args = list(task.args)
+        if use_staging:
+            base_out = Path(task.output_dir or self.settings.output_dir or ".")
+            try:
+                base_out.mkdir(parents=True, exist_ok=True)
+                staging_dir = Path(tempfile.mkdtemp(prefix=".ttd_stage_", dir=str(base_out)))
+            except OSError:
+                staging_dir = Path(tempfile.mkdtemp(prefix="ttd_stage_"))
+            run_args = self._args_with_output_dir(run_args, str(staging_dir))
+
         try:
-            opts, _ = _parse_ytdlp_opts(task.args + [task.url])
+            opts, _ = _parse_ytdlp_opts(run_args + [task.url])
             opts.update(
                 logger=logger,
                 noprogress=True,
@@ -676,6 +699,10 @@ class DownloadEngine:
             else:
                 if filepath and os.path.exists(filepath):
                     task.filepath = filepath
+                elif staging_dir is not None:
+                    found = self._find_staged_media(staging_dir)
+                    if found:
+                        task.filepath = str(found)
 
                 # 1) FFmpeg Mirror & aetilius/pHash shift BEFORE ASR / subtitle burn-in so:
                 #    - subtitles remain upright (not mirrored backwards!)
@@ -689,6 +716,10 @@ class DownloadEngine:
                 if (task.write_subs or task.translate_subs) and task.filepath and not task.cancel_event.is_set():
                     self._post_process_subtitles(task, push, trim_sec=trim_sec, speed_val=speed_val)
 
+                # 3) Move staged final file(s) out to real output_dir with descriptive, non-clobbering filename
+                if staging_dir is not None and task.filepath and os.path.exists(task.filepath):
+                    self._finalize_staged_outputs(task, staging_dir)
+
                 task.state = "finished"
                 task.percent = 100.0
                 tags = [x for x in (task.phash_summary, task.sub_result_tag) if x]
@@ -701,7 +732,7 @@ class DownloadEngine:
                         task.size_text = fmt_bytes(fsize)
                     except OSError:
                         pass
-                self.log("app", f"下载完成：{task.title}", f"[#{task.id}] ")
+                self.log("app", f"下载完成：{task.title} -> {task.filepath}", f"[#{task.id}] ")
                 self._record_history(task)
         except DownloadCancelled:
             if task.cancel_event.is_set() or self._shutdown:
@@ -713,6 +744,8 @@ class DownloadEngine:
                 task.status_text = "已完成"
                 if filepath and os.path.exists(filepath):
                     task.filepath = filepath
+                    if staging_dir is not None:
+                        self._finalize_staged_outputs(task, staging_dir)
                     self._record_history(task)
             task.speed_text = task.eta_text = ""
         except Exception as e:
@@ -729,9 +762,102 @@ class DownloadEngine:
                 if not getattr(e, "msg", None) and not isinstance(e, ValueError):
                     self.log("debug", traceback.format_exc(), f"[#{task.id}] ")
             task.speed_text = task.eta_text = ""
+        finally:
+            if staging_dir is not None:
+                shutil.rmtree(staging_dir, ignore_errors=True)
 
         self._emit_task(task)
         self._schedule()
+
+    @staticmethod
+    def _args_with_output_dir(args: list[str], new_dir: str) -> list[str]:
+        out = list(args)
+        replaced = False
+        i = 0
+        while i < len(out):
+            if out[i] in ("-P", "--paths") and i + 1 < len(out):
+                val = out[i + 1]
+                # Only replace the default home path (Windows drive paths like C:\... are home paths)
+                if ":" not in val or (len(val) >= 2 and val[1] == ":"):
+                    out[i + 1] = new_dir
+                    replaced = True
+                i += 2
+                continue
+            i += 1
+        if not replaced:
+            out = ["-P", new_dir] + out
+        return out
+
+    @staticmethod
+    def _find_staged_media(staging_dir: Path) -> Path | None:
+        ignore_exts = {".srt", ".vtt", ".ass", ".ssa", ".part", ".ytdl", ".json", ".description"}
+        cands = [
+            p for p in staging_dir.rglob("*")
+            if p.is_file() and p.suffix.lower() not in ignore_exts
+        ]
+        if not cands:
+            return None
+        cands.sort(key=lambda p: p.stat().st_size, reverse=True)
+        return cands[0]
+
+    def _finalize_staged_outputs(self, task: DownloadTask, staging_dir: Path) -> None:
+        src = Path(task.filepath)
+        if not src.is_file():
+            return
+        base_out = Path(task.output_dir or self.settings.output_dir or ".")
+        try:
+            rel_parent = src.parent.resolve().relative_to(staging_dir.resolve())
+        except ValueError:
+            rel_parent = Path(".")
+        dest_dir = base_out / rel_parent
+        dest_dir.mkdir(parents=True, exist_ok=True)
+
+        if task.video_mirror and task.phash_shift:
+            tag = "_镜像_改哈希"
+        elif task.video_mirror:
+            tag = "_镜像"
+        elif task.phash_shift:
+            tag = "_改哈希"
+        else:
+            tag = ""
+
+        orig_stem = src.stem
+        ext = src.suffix
+
+        with self._file_move_lock:
+            dest = dest_dir / f"{orig_stem}{tag}{ext}"
+            if dest.exists():
+                idx = 2
+                while True:
+                    cand = dest_dir / f"{orig_stem}{tag} ({idx}){ext}"
+                    if not cand.exists():
+                        dest = cand
+                        break
+                    idx += 1
+            shutil.move(str(src), str(dest))
+
+        final_stem = dest.stem
+        task.filepath = str(dest)
+
+        # Move any companion subtitle files generated in staging dir and rename stem to match final video
+        old_sub_resolved = Path(task.subtitle_path).resolve() if task.subtitle_path else None
+        for sub in list(src.parent.glob("*")):
+            if not sub.is_file():
+                continue
+            if sub.suffix.lower() not in (".srt", ".vtt", ".ass", ".ssa"):
+                continue
+            if sub.name.startswith(orig_stem + "."):
+                suffix_tail = sub.name[len(orig_stem):]
+                sub_dest = dest_dir / f"{final_stem}{suffix_tail}"
+            else:
+                sub_dest = dest_dir / sub.name
+            try:
+                was_active_sub = old_sub_resolved is not None and sub.resolve() == old_sub_resolved
+                shutil.move(str(sub), str(sub_dest))
+                if was_active_sub:
+                    task.subtitle_path = str(sub_dest)
+            except OSError:
+                pass
 
     def _post_process_media_transforms(
         self,
@@ -968,6 +1094,10 @@ class DownloadEngine:
             t.status_text = "等待重试..."
             t.error = ""
             t.hint = ""
+            t.filepath = ""
+            t.subtitle_path = ""
+            t.phash_summary = ""
+            t.sub_result_tag = ""
             t.percent = 0.0
             t.speed_text = ""
             t.eta_text = ""

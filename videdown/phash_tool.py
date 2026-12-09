@@ -553,8 +553,16 @@ def process_media_ffmpeg(
             if out_path is not None:
                 dest = Path(out_path)
             else:
-                tag = "_镜像_pHash" if (mirror and phash_shift) else ("_镜像" if mirror else "_pHash")
+                tag = "_镜像_改哈希" if (mirror and phash_shift) else ("_镜像" if mirror else "_改哈希")
                 dest = src.with_name(f"{src.stem}{tag}{src.suffix}")
+                if dest.exists():
+                    idx = 2
+                    while True:
+                        cand = src.with_name(f"{src.stem}{tag} ({idx}){src.suffix}")
+                        if not cand.exists():
+                            dest = cand
+                            break
+                        idx += 1
             shutil.move(str(best_tmp), str(dest))
 
         return {

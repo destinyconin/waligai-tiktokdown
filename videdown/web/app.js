@@ -5,7 +5,7 @@
   const URL_RE = /https?:\/\/[^\s<>"'）】》\]]+/gi;
 
   const state = {
-    env: { ytdlp_version: "", ffmpeg_ok: true, ffmpeg_path: "", version: "1.0.4" },
+    env: { ytdlp_version: "", ffmpeg_ok: true, ffmpeg_path: "", version: "1.0.5" },
     settings: {},
     translateTargets: [],
     subtitleFonts: [],
@@ -1620,12 +1620,12 @@
     $("quick-mirror").addEventListener("change", (e) => {
       const checked = e.target.checked;
       saveQuickSubs({ video_mirror: checked });
-      toast(checked ? "已开启下载后 FFmpeg 视频镜像翻转" : "已关闭视频镜像翻转");
+      toast(checked ? "已开启下载镜像翻转" : "已关闭镜像");
     });
     $("quick-phash").addEventListener("change", (e) => {
       const checked = e.target.checked;
       saveQuickSubs({ phash_shift: checked });
-      toast(checked ? "已开启下载后 pHash 感知哈希改变与闭环校验" : "已关闭自动 pHash 改哈希");
+      toast(checked ? "已开启下载后改哈希与 pHash 闭环校验" : "已关闭改哈希");
     });
     $("quick-phash-strength").addEventListener("change", (e) => {
       saveQuickSubs({ phash_strength: e.target.value });
