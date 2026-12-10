@@ -20,7 +20,7 @@
         </div>
         <div class="brand-text">
           <span class="brand-name">TIKTOK DOWN</span>
-          <div class="twin-badge" title="TikTok Down v1.1.0">
+          <div class="twin-badge" title="TikTok Down v1.2.0">
             <span>TT</span><span>DL</span>
           </div>
         </div>
@@ -28,6 +28,9 @@
 
       <div class="header-right">
         <nav class="nav-track" role="tablist" aria-label="主导航">
+          <button class="nav-pill" data-tab="avatar" role="tab" aria-selected="false">
+            <span>数字人</span>
+          </button>
           <button class="nav-pill" data-tab="editor" role="tab" aria-selected="false">
             <span>字幕编辑</span>
           </button>
@@ -58,6 +61,467 @@
         </button>
       </div>
     </header>
+
+    <!-- ==================== VIEW -1: UNIVERSAL DIGITAL HUMAN STUDIO ==================== -->
+    <main class="editor-view view-panel" id="view-avatar">
+      <!-- Top Digital Human Action Bar -->
+      <div class="ed-toolbar">
+        <div class="ed-toolbar-left">
+          <button type="button" class="cta-primary-btn xs-cta" id="dh-btn-add-source">
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+            <span>上传人物图/视频</span>
+          </button>
+          <button type="button" class="neu-btn xs-btn" id="dh-btn-import-dl" title="从已下载的视频中快速选择作为数字人底板">已下载视频</button>
+          <div class="ed-media-chip" id="dh-source-chip" hidden>
+            <span class="ed-media-dot"></span>
+            <span class="ed-media-name" id="dh-source-name">未上传形象</span>
+            <span class="ed-media-spec" id="dh-source-spec"></span>
+          </div>
+        </div>
+
+        <div class="ed-toolbar-mid">
+          <button type="button" class="neu-btn xs-btn" id="dh-btn-add-audio" title="上传 WAV/MP3/M4A 驱动音频或从视频提取">
+            <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>
+            <span>上传驱动音频</span>
+          </button>
+          <button type="button" class="neu-btn xs-btn" id="dh-btn-extract-src-aud" title="从上传的视频中提取音频作为驱动音频" hidden>提取视频原音</button>
+        </div>
+
+        <div class="ed-toolbar-right">
+          <button type="button" class="neu-btn xs-btn" id="dh-btn-send-editor" disabled title="将生成的数字人视频一键发送到「字幕编辑」加字幕">送至字幕编辑</button>
+          <button type="button" class="neu-btn xs-btn" id="dh-btn-cancel-gen" hidden>取消生成</button>
+          <button type="button" class="cta-primary-btn xs-cta" id="dh-btn-generate">
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polygon points="5 3 19 12 5 21 5 3"/></svg>
+            <span>生成数字人视频</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- Main Dual-Pane Digital Human Workspace -->
+      <div class="ed-body">
+        <!-- LEFT: Visual Preview Stage (Image / Video / Result / A-B Compare) + Driving Audio Audition Deck -->
+        <section class="panel-shell dh-left-panel">
+          <!-- Stage Mode Switcher -->
+          <div class="dh-stage-bar">
+            <div class="ed-seg-group dh-view-seg" role="tablist">
+              <button type="button" class="ed-seg-btn active" data-dh-view="source">原始形象</button>
+              <button type="button" class="ed-seg-btn" data-dh-view="result">生成成品</button>
+              <button type="button" class="ed-seg-btn" data-dh-view="compare">左右对比</button>
+            </div>
+            <div class="dh-stage-meta">
+              <span class="ed-prop-tags" id="dh-stage-badge">未上传素材</span>
+              <button type="button" class="text-pill-btn" id="dh-btn-reveal-out" hidden>定位成品文件</button>
+            </div>
+          </div>
+
+          <!-- Visual Preview Stage -->
+          <div class="dh-stage-box" id="dh-stage-box">
+            <!-- Empty prompt -->
+            <div class="ed-stage-empty" id="dh-stage-empty">
+              <div class="dial-emblem small" aria-hidden="true">
+                <div class="dial-tick t1"></div><div class="dial-tick t2"></div>
+                <div class="dial-tick t3"></div><div class="dial-tick t4"></div>
+                <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="4"/><path d="M5 20a7 7 0 0 1 14 0"/></svg>
+              </div>
+              <div class="empty-title">上传人物照片或视频，驱动数字人开口说话</div>
+              <div class="empty-sub">统一支持 EchoMimic · LatentSync · LivePortrait · Hallo · InfiniteTalk 全版本，右侧无缝衔接声音克隆与音频分离</div>
+              <div style="display:flex;gap:8px;margin-top:4px;">
+                <button type="button" class="cta-primary-btn sm-cta" id="dh-btn-empty-upload">+ 上传人物图 / 视频</button>
+                <button type="button" class="neu-btn sm-btn" id="dh-btn-empty-import">从已下载导入</button>
+              </div>
+            </div>
+
+            <!-- Single Preview Mode (Source Image / Source Video / Result Video) -->
+            <div class="dh-single-pane" id="dh-single-pane" hidden>
+              <img id="dh-src-img" alt="数字人人物形象预览" hidden />
+              <video id="dh-src-video" playsinline preload="auto" hidden></video>
+              <video id="dh-out-video" playsinline preload="auto" hidden></video>
+              <div class="dh-no-result-hint" id="dh-no-result-hint" hidden>
+                <span>尚未生成数字人成品，上传素材与驱动音频后点击右上角「生成数字人视频」</span>
+              </div>
+            </div>
+
+            <!-- Side-by-Side A/B Compare Mode -->
+            <div class="dh-compare-pane" id="dh-compare-pane" hidden>
+              <div class="dh-cmp-col">
+                <span class="dh-cmp-tag">原始形象</span>
+                <img id="dh-cmp-img" alt="" hidden />
+                <video id="dh-cmp-src-video" playsinline muted loop preload="auto" hidden></video>
+              </div>
+              <div class="dh-cmp-col">
+                <span class="dh-cmp-tag">数字人成品</span>
+                <video id="dh-cmp-out-video" playsinline preload="auto" hidden></video>
+                <span class="dh-cmp-empty" id="dh-cmp-out-empty">待生成成品</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- Video Preview Transport Controls -->
+          <div class="dh-vid-transport" id="dh-vid-transport">
+            <button type="button" class="icon-circle-sm" id="dh-btn-vid-play" title="播放 / 暂停预览视频">
+              <svg class="dh-v-play" viewBox="0 0 24 24" width="13" height="13" fill="currentColor"><polygon points="7 5 19 12 7 19 7 5"/></svg>
+              <svg class="dh-v-pause" viewBox="0 0 24 24" width="13" height="13" fill="currentColor" style="display:none"><rect x="6" y="5" width="4" height="14" rx="1"/><rect x="14" y="5" width="4" height="14" rx="1"/></svg>
+            </button>
+            <input type="range" class="neu-range dh-vid-seek" id="dh-vid-seek" min="0" max="100" step="0.1" value="0" />
+            <span class="ed-timecode" id="dh-vid-tc">00:00.0 / 00:00.0</span>
+            <button type="button" class="ed-spk-btn" id="dh-btn-vid-mute" title="预览视频静音开关">
+              <svg class="spk-on" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/></svg>
+              <svg class="spk-off" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><line x1="23" y1="9" x2="17" y2="15"/><line x1="17" y1="9" x2="23" y2="15"/></svg>
+            </button>
+          </div>
+
+          <!-- Driving Audio Audition Deck (Waveform + Interactive Scrub + Volume) -->
+          <div class="dh-audio-deck">
+            <div class="dh-aud-head">
+              <div style="display:flex;align-items:center;gap:6px;min-width:0;">
+                <span class="ed-prop-title" style="font-size:12px;">驱动音频试听</span>
+                <span class="ai-hw-chip" id="dh-aud-source-tag">未加载</span>
+                <span class="dh-aud-name" id="dh-aud-name">请上传音频，或在右侧「声音克隆 &amp; 音频」直接生成</span>
+              </div>
+              <div style="display:flex;align-items:center;gap:5px;flex-shrink:0;">
+                <button type="button" class="text-pill-btn" id="dh-btn-aud-pick">更换音频</button>
+                <button type="button" class="text-pill-btn" id="dh-btn-aud-export" hidden>保存 WAV</button>
+                <button type="button" class="text-pill-btn" id="dh-btn-aud-clear" hidden>清除</button>
+              </div>
+            </div>
+            <div class="dh-aud-body">
+              <button type="button" class="icon-circle-sm" id="dh-btn-aud-play" title="试听 / 暂停驱动音频" disabled>
+                <svg class="dh-a-play" viewBox="0 0 24 24" width="13" height="13" fill="currentColor"><polygon points="7 5 19 12 7 19 7 5"/></svg>
+                <svg class="dh-a-pause" viewBox="0 0 24 24" width="13" height="13" fill="currentColor" style="display:none"><rect x="6" y="5" width="4" height="14" rx="1"/><rect x="14" y="5" width="4" height="14" rx="1"/></svg>
+              </button>
+              <div class="dh-aud-wave-box" id="dh-aud-wave-box" title="点击波形任意位置跳转试听">
+                <div class="dh-aud-wave-bars" id="dh-aud-wave-bars">
+                  <span class="dh-aud-empty-lbl">加载音频或生成克隆配音后显示实时波形并支持点击试听</span>
+                </div>
+                <div class="dh-aud-progress" id="dh-aud-progress"></div>
+                <div class="dh-aud-playhead" id="dh-aud-playhead"></div>
+              </div>
+              <span class="ed-timecode dh-aud-tc" id="dh-aud-tc">00:00 / 00:00</span>
+              <input type="range" class="neu-range dh-aud-vol" id="dh-aud-vol" min="0" max="100" value="100" title="试听音量" />
+            </div>
+            <audio id="dh-aud-player" preload="auto" hidden></audio>
+          </div>
+        </section>
+
+        <!-- RIGHT: 3-Tab Digital Human Inspector (Digital Human Engine / Voice Cloning & Audio / Audio Separation & BGM) -->
+        <aside class="panel-shell ed-right-panel">
+          <div class="ed-right-tabs" role="tablist">
+            <button type="button" class="ed-rtab dh-rtab active" data-dhtab="engine">数字人引擎</button>
+            <button type="button" class="ed-rtab dh-rtab" data-dhtab="voice">声音克隆 &amp; 音频</button>
+            <button type="button" class="ed-rtab dh-rtab" data-dhtab="audio">音频分离 &amp; BGM</button>
+          </div>
+
+          <!-- DH TAB 1: DIGITAL HUMAN ENGINE & UNIVERSAL PARAMETERS -->
+          <div class="etab-pane dh-tab-pane active" id="dhtab-engine">
+            <div class="ed-style-scroll">
+              <!-- Card 1: Engine & Version Selector -->
+              <div class="ed-prop-card">
+                <div class="ed-prop-head">
+                  <span class="ed-prop-title">数字人模型与版本</span>
+                  <span class="ed-prop-tags">EchoMimic · LatentSync · LivePortrait · Hallo · InfiniteTalk</span>
+                </div>
+                <div class="ed-field">
+                  <div class="ed-inline-between">
+                    <label>选择开源数字人引擎（选未部署版本将自动弹窗一键部署）</label>
+                    <button type="button" class="text-pill-btn primary-pill" id="dh-btn-deploy-model" hidden>一键部署</button>
+                  </div>
+                  <select class="neu-select sm-sel" id="dh-model-sel"></select>
+                  <div class="ed-model-meta-row">
+                    <span class="ai-hw-chip" id="dh-hw-badge">硬件适配检测中...</span>
+                    <button type="button" class="text-pill-btn" id="dh-btn-open-ai-settings">模型与算力设置</button>
+                  </div>
+                  <div class="dh-compat-tip" id="dh-input-compat-tip"></div>
+                  <div class="ed-model-desc" id="dh-model-desc"></div>
+                </div>
+
+                <!-- Optional Driving Motion Video (LivePortrait / EchoMimic V2) -->
+                <div class="ed-voice-stage" id="dh-driving-video-box" hidden>
+                  <div class="ed-inline-between">
+                    <label class="ed-mini-lbl">动作 / 表情驱动视频（可选，用于表情姿态迁移）</label>
+                    <div style="display:flex;gap:5px;">
+                      <button type="button" class="text-pill-btn" id="dh-btn-pick-driving">选择驱动视频</button>
+                      <button type="button" class="text-pill-btn" id="dh-btn-clear-driving" hidden>清除</button>
+                    </div>
+                  </div>
+                  <div class="ed-model-desc" id="dh-driving-video-name">未选择（将使用引擎默认动作模板）</div>
+                </div>
+
+                <!-- Optional Visual Prompt (EchoMimic V3 / Hallo 3 / InfiniteTalk / API) -->
+                <div class="ed-field" id="dh-prompt-box" hidden>
+                  <label>画面与神态描述提示词（Prompt · 引导人物表情与动作风格）</label>
+                  <textarea class="ed-textarea" id="dh-prompt-inp" rows="2" placeholder="例如：一位面带自然微笑的主播正对着镜头生动讲解，光线柔和自然..."></textarea>
+                </div>
+
+                <!-- Remote GPU Server API Options -->
+                <div class="ed-voice-stage" id="dh-api-box" hidden>
+                  <div class="ed-grid-2">
+                    <div class="ed-field">
+                      <label>远程数字人服务地址 (URL)</label>
+                      <input type="text" class="neu-input sm-inp" id="dh-api-url" placeholder="http://127.0.0.1:7860/api/digital_human" />
+                    </div>
+                    <div class="ed-field">
+                      <label>API Key（可选）</label>
+                      <input type="password" class="neu-input sm-inp" id="dh-api-key" placeholder="本地服务可留空" />
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Card 2: Universal Generation Parameters -->
+              <div class="ed-prop-card">
+                <div class="ed-prop-head">
+                  <span class="ed-prop-title">通用生成参数</span>
+                  <span class="ed-prop-tags">分辨率 · 步数 · 引导 · 动作幅度</span>
+                </div>
+                <div class="ed-grid-2">
+                  <div class="ed-field">
+                    <label>输出分辨率</label>
+                    <select class="neu-select sm-sel" id="dh-res-sel">
+                      <option value="auto">自动保持素材比例</option>
+                      <option value="480">480P（快速省显存）</option>
+                      <option value="512">512×512（标准口型）</option>
+                      <option value="720">720P（高清推荐）</option>
+                      <option value="768">768P（EchoMimic V3）</option>
+                      <option value="1080">1080P（超清）</option>
+                    </select>
+                  </div>
+                  <div class="ed-field">
+                    <label>输出帧率 (FPS)</label>
+                    <select class="neu-select sm-sel" id="dh-fps-sel">
+                      <option value="24">24 fps（电影感）</option>
+                      <option value="25" selected>25 fps（数字人标准）</option>
+                      <option value="30">30 fps（丝滑流畅）</option>
+                    </select>
+                  </div>
+                </div>
+                <div class="ed-grid-2">
+                  <div class="ed-field">
+                    <label>采样步数 <strong id="lbl-dh-steps">20</strong> 步</label>
+                    <input type="range" class="neu-range" id="dh-steps" min="1" max="50" step="1" value="20" />
+                  </div>
+                  <div class="ed-field">
+                    <label>音频口型引导 <strong id="lbl-dh-acfg">2.5</strong></label>
+                    <input type="range" class="neu-range" id="dh-audio-cfg" min="0.5" max="7.0" step="0.25" value="2.5" />
+                  </div>
+                </div>
+                <div class="ed-grid-2">
+                  <div class="ed-field">
+                    <label>画面稳定引导 <strong id="lbl-dh-vcfg">4.0</strong></label>
+                    <input type="range" class="neu-range" id="dh-visual-cfg" min="1.0" max="10.0" step="0.25" value="4.0" />
+                  </div>
+                  <div class="ed-field">
+                    <label>表情 / 动作幅度 <strong id="lbl-dh-motion">1.00</strong>x</label>
+                    <input type="range" class="neu-range" id="dh-motion-scale" min="0.5" max="1.5" step="0.05" value="1.0" />
+                  </div>
+                </div>
+                <div class="ed-grid-2">
+                  <div class="ed-field">
+                    <label>随机种子（-1 为随机）</label>
+                    <input type="number" class="neu-input sm-inp" id="dh-seed-inp" value="-1" />
+                  </div>
+                  <div class="ed-field" style="justify-content:flex-end;gap:5px;">
+                    <label class="ed-inline-check"><input type="checkbox" id="dh-face-enhance" checked /><span>脸部高清与边缘融合</span></label>
+                    <label class="ed-inline-check"><input type="checkbox" id="dh-low-vram" checked /><span>低显存卸载加速 (Offload)</span></label>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Card 3: Generated Digital Human Results History -->
+              <div class="ed-prop-card">
+                <div class="ed-prop-head">
+                  <span class="ed-prop-title">数字人成品记录（<span id="dh-hist-count">0</span>）</span>
+                  <span class="ed-prop-tags">点击预览或一键送至字幕编辑</span>
+                </div>
+                <div class="ed-clips-list" id="dh-history-list">
+                  <div class="ed-model-desc" style="padding:4px 2px;">生成后的数字人视频会显示在此处，支持回放对比、定位目录或一键送去加字幕。</div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- DH TAB 2: VOICE CLONING & AUDIO (DIRECTLY WIRED TO DIGITAL HUMAN DRIVING AUDIO!) -->
+          <div class="etab-pane dh-tab-pane" id="dhtab-voice">
+            <div class="ed-style-scroll">
+              <!-- Card 1: Shared Voice Cloning & Saved Voice Library -->
+              <div class="ed-prop-card">
+                <div class="ed-prop-head">
+                  <span class="ed-prop-title">声音克隆 &amp; 音色库</span>
+                  <span class="ed-prop-tags">与字幕编辑实时同步共享</span>
+                </div>
+                <div class="ed-btn-row">
+                  <button type="button" class="neu-btn xs-btn" id="dh-btn-upload-voice">上传参考语音 (3~15秒)</button>
+                  <button type="button" class="neu-btn xs-btn" id="dh-btn-sample-from-video">从当前视频截取参考</button>
+                </div>
+
+                <!-- Voice Reference Staging Box -->
+                <div class="ed-voice-stage" id="dh-voice-stage" hidden>
+                  <div class="ed-inline-between">
+                    <span class="ed-mini-lbl" id="dh-ref-info">参考音频已就绪</span>
+                    <button type="button" class="text-pill-btn" id="dh-btn-play-ref">▶ 试听样本</button>
+                  </div>
+                  <div class="ed-field">
+                    <label>参考音频对应文字（可修正错字提升克隆还原度）</label>
+                    <textarea class="ed-textarea" id="dh-ref-text" rows="2" placeholder="输入参考语音中说的话..."></textarea>
+                  </div>
+                  <div class="field-inline">
+                    <input type="text" class="neu-input sm-inp" id="dh-voice-name-inp" placeholder="音色名称，如：数字人女主播" />
+                    <button type="button" class="cta-primary-btn xs-cta" id="dh-btn-save-voice">保存音色</button>
+                  </div>
+                </div>
+
+                <div class="ed-voice-lib-head">
+                  <span class="ed-mini-lbl">已保存音色（<span id="dh-voice-count">0</span>）</span>
+                </div>
+                <div class="ed-voice-list" id="dh-voice-list"></div>
+              </div>
+
+              <!-- Card 2: Synthesize Cloned Speech Directly as Driving Audio -->
+              <div class="ed-prop-card">
+                <div class="ed-prop-head">
+                  <span class="ed-prop-title">克隆配音 → 驱动数字人</span>
+                  <span class="ed-prop-tags">GPT-SoVITS · IndexTTS · Qwen3 · ZipVoice</span>
+                </div>
+                <div class="ed-field">
+                  <div class="ed-inline-between">
+                    <label>克隆合成模型（未部署自动弹窗）</label>
+                    <button type="button" class="text-pill-btn primary-pill" id="dh-btn-dl-voice-model" hidden>一键部署</button>
+                  </div>
+                  <select class="neu-select sm-sel" id="dh-tts-model-sel"></select>
+                  <div class="ed-model-meta-row">
+                    <span class="ai-hw-chip" id="dh-tts-hw-badge">已适配</span>
+                    <button type="button" class="text-pill-btn" id="dh-btn-open-voice-ai">模型管理</button>
+                  </div>
+                  <div class="ed-model-desc" id="dh-tts-model-desc"></div>
+                </div>
+
+                <div class="ed-grid-2" id="dh-local-tts-tune">
+                  <div class="ed-field">
+                    <label>采样步数 <strong id="lbl-dh-tts-steps">8</strong> 步</label>
+                    <input type="range" class="neu-range" id="dh-tts-steps" min="4" max="32" step="2" value="8" />
+                  </div>
+                  <div class="ed-field" id="dh-cfg-field">
+                    <label>语调引导 (CFG) <strong id="lbl-dh-tts-cfg">3.00</strong></label>
+                    <input type="range" class="neu-range" id="dh-tts-cfg" min="0.5" max="4.5" step="0.25" value="3.0" />
+                  </div>
+                </div>
+
+                <div class="ed-field" id="dh-qwen-speaker-box" hidden>
+                  <label>Qwen3 内置主播音色（免上传参考语音）</label>
+                  <select class="neu-select sm-sel" id="dh-qwen-speaker-sel"></select>
+                </div>
+
+                <div class="ed-field" id="dh-qwen-design-box" hidden>
+                  <label>自由捏声线描述（自然语言描述声线）</label>
+                  <textarea class="ed-textarea" id="dh-qwen-design-inp" rows="2" placeholder="例如：30岁温柔知性女播音，咬字清晰有感染力..."></textarea>
+                </div>
+
+                <div class="ed-field" id="dh-instruct-box" hidden>
+                  <label>情感 / 语气控制指令</label>
+                  <input type="text" class="neu-input sm-inp" id="dh-tts-instruct" placeholder="如：用热情带货的语气说、温柔娓娓道来..." />
+                </div>
+
+                <div class="ed-voice-stage" id="dh-tts-api-box" hidden>
+                  <div class="ed-grid-2">
+                    <div class="ed-field">
+                      <label>开源服务地址 (URL)</label>
+                      <input type="text" class="neu-input sm-inp" id="dh-tts-api-url" placeholder="http://127.0.0.1:50000" />
+                    </div>
+                    <div class="ed-field">
+                      <label>API Key（可选）</label>
+                      <input type="password" class="neu-input sm-inp" id="dh-tts-api-key" placeholder="可选" />
+                    </div>
+                  </div>
+                </div>
+
+                <div class="ed-grid-2">
+                  <div class="ed-field">
+                    <label>使用已保存音色</label>
+                    <select class="neu-select sm-sel" id="dh-tts-voice-sel"></select>
+                  </div>
+                  <div class="ed-field">
+                    <label>语气 / 情感风格</label>
+                    <select class="neu-select sm-sel" id="dh-tts-prosody"></select>
+                  </div>
+                </div>
+
+                <div class="ed-field">
+                  <label>合成语速 <strong id="lbl-dh-tts-speed">1.00</strong>x</label>
+                  <input type="range" class="neu-range" id="dh-tts-speed" min="0.7" max="1.5" step="0.05" value="1.0" />
+                </div>
+
+                <div class="ed-field">
+                  <label>数字人口播台词（支持中英文，加？！…增强语气）</label>
+                  <textarea class="ed-textarea" id="dh-tts-text" rows="3" placeholder="输入想让数字人说的话，生成后自动加载到左侧试听区并可驱动对口型..."></textarea>
+                </div>
+
+                <label class="ed-inline-check">
+                  <input type="checkbox" id="dh-tts-auto-bind" checked />
+                  <span>生成克隆语音后自动设为数字人驱动音频</span>
+                </label>
+
+                <div class="ed-btn-row">
+                  <button type="button" class="cta-primary-btn xs-cta" id="dh-btn-gen-tts" style="flex:1;">用选中音色生成并试听</button>
+                </div>
+
+                <div class="ed-clips-list" id="dh-voice-clips-list"></div>
+              </div>
+            </div>
+          </div>
+
+          <!-- DH TAB 3: AUDIO SEPARATION & BGM MIXING -->
+          <div class="etab-pane dh-tab-pane" id="dhtab-audio">
+            <div class="ed-style-scroll">
+              <!-- Card 1: Source Video Audio Extraction & AI Vocal/BGM Separation -->
+              <div class="ed-prop-card">
+                <div class="ed-prop-head">
+                  <span class="ed-prop-title">视频音频提取 &amp; AI 人声/伴奏分离</span>
+                  <span class="ed-prop-tags">UVR MDX-NET 本地离线</span>
+                </div>
+                <div class="ed-model-desc">若上传了视频人物素材，可一键分离出纯人声（用于克隆音色或驱动口型）与纯伴奏（用于在生成数字人成品时保留原背景音乐）。</div>
+                <div class="ed-btn-row">
+                  <button type="button" class="neu-btn xs-btn" id="dh-btn-sep-mp3">导出原音 MP3</button>
+                  <button type="button" class="neu-btn xs-btn" id="dh-btn-sep-wav">导出原音 WAV</button>
+                  <button type="button" class="neu-btn xs-btn ed-accent-btn" id="dh-btn-sep-uvr">AI 分离人声 + 伴奏</button>
+                </div>
+                <div class="ed-sep-stems" id="dh-sep-stems" hidden>
+                  <span class="phash-badge ok">分离完成</span>
+                  <button type="button" class="text-pill-btn" id="dh-btn-play-vocals">▶ 试听纯人声</button>
+                  <button type="button" class="text-pill-btn" id="dh-btn-play-bgm">▶ 试听纯伴奏</button>
+                  <button type="button" class="text-pill-btn" id="dh-btn-vocals-as-drv">纯人声设为驱动</button>
+                  <button type="button" class="text-pill-btn" id="dh-btn-clone-from-vocals">用纯人声克隆</button>
+                  <button type="button" class="text-pill-btn" id="dh-btn-bgm-as-mix">伴奏加入 BGM</button>
+                </div>
+              </div>
+
+              <!-- Card 2: Background Music (BGM) Mixing for Final Digital Human Output -->
+              <div class="ed-prop-card">
+                <div class="ed-prop-head">
+                  <span class="ed-prop-title">成品背景音乐 (BGM) 混音</span>
+                  <span class="ed-prop-tags">保留原视频音乐或自选配乐</span>
+                </div>
+                <label class="ed-inline-check">
+                  <input type="checkbox" id="dh-bgm-enable" />
+                  <span>生成数字人成品时自动混入背景音乐（BGM）</span>
+                </label>
+                <div class="ed-voice-stage">
+                  <div class="ed-inline-between">
+                    <span class="ed-mini-lbl" id="dh-bgm-name" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">尚未选择 BGM 音轨</span>
+                    <div style="display:flex;gap:5px;flex-shrink:0;">
+                      <button type="button" class="text-pill-btn" id="dh-btn-pick-bgm">选择音频</button>
+                      <button type="button" class="text-pill-btn" id="dh-btn-clear-bgm" hidden>清除</button>
+                    </div>
+                  </div>
+                  <div class="ed-field">
+                    <label>BGM 伴奏音量 <strong id="lbl-dh-bgm-vol">35</strong>%</label>
+                    <input type="range" class="neu-range" id="dh-bgm-vol" min="0" max="120" step="5" value="35" />
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </aside>
+      </div>
+    </main>
 
     <!-- ==================== VIEW 0: SUBTITLE & VOICE STUDIO ==================== -->
     <main class="editor-view view-panel" id="view-editor">
@@ -1394,6 +1858,7 @@
               <button type="button" class="text-pill-btn" data-aifilter="indextts">IndexTTS</button>
               <button type="button" class="text-pill-btn" data-aifilter="qwen3_tts">Qwen3-TTS</button>
               <button type="button" class="text-pill-btn" data-aifilter="sherpa_onnx">ZipVoice</button>
+              <button type="button" class="text-pill-btn" data-aifilter="digital_human">数字人模型</button>
             </div>
             <span class="ed-prop-tags" id="ai-storage-summary">已占空间：0 MB</span>
           </div>
@@ -1828,5 +2293,6 @@
 
   <script src="app.js"></script>
   <script src="editor.js"></script>
+  <script src="digital_human.js"></script>
 </body>
 </html>

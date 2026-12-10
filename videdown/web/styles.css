@@ -3830,3 +3830,227 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
   color: var(--warn);
   border: 1px solid rgba(176, 116, 25, 0.25);
 }
+
+/* ==========================================================================
+   UNIVERSAL DIGITAL HUMAN STUDIO (v1.2.0)
+   ========================================================================== */
+.dh-left-panel {
+  flex: 1.28 1 0;
+  min-width: 500px;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  padding: 12px 14px;
+  overflow: hidden;
+}
+
+.dh-stage-bar {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.dh-view-seg {
+  width: 240px;
+}
+.dh-stage-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.dh-stage-box {
+  position: relative;
+  flex: 1 1 0;
+  min-height: 180px;
+  border-radius: 18px;
+  background: radial-gradient(circle at 50% 42%, #242833 0%, #15171d 100%);
+  box-shadow: var(--sh-inset);
+  overflow: hidden;
+}
+
+.dh-single-pane {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 8px;
+}
+.dh-single-pane img,
+.dh-single-pane video {
+  max-width: 100%;
+  max-height: 100%;
+  width: auto;
+  height: auto;
+  object-fit: contain;
+  display: block;
+  border-radius: 8px;
+}
+.dh-no-result-hint {
+  color: rgba(255, 255, 255, 0.72);
+  font-size: 12.5px;
+  padding: 14px 18px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.08);
+  text-align: center;
+}
+
+.dh-compare-pane {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 2px;
+  background: rgba(255, 255, 255, 0.08);
+}
+.dh-cmp-col {
+  position: relative;
+  background: #14171d;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 6px;
+  overflow: hidden;
+}
+.dh-cmp-col img,
+.dh-cmp-col video {
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+}
+.dh-cmp-tag {
+  position: absolute;
+  top: 8px;
+  left: 10px;
+  z-index: 3;
+  padding: 2px 9px;
+  border-radius: 99px;
+  background: rgba(20, 22, 28, 0.7);
+  color: #f0f2f6;
+  font-size: 10.5px;
+  font-weight: 600;
+}
+.dh-cmp-empty {
+  color: rgba(255, 255, 255, 0.52);
+  font-size: 12px;
+}
+
+.dh-vid-transport {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 5px 10px;
+  border-radius: 13px;
+  background: var(--recessed-soft);
+  box-shadow: var(--sh-inset-sm);
+}
+.dh-vid-seek {
+  flex: 1 1 auto;
+}
+.dh-vid-transport .ed-timecode {
+  white-space: nowrap;
+  flex-shrink: 0;
+  font-size: 11px;
+  margin-left: 0;
+}
+
+.dh-audio-deck {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 9px 11px;
+  border-radius: 15px;
+  background: var(--surface-hi);
+  box-shadow: var(--sh-raise-sm);
+}
+.dh-aud-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.dh-aud-name {
+  font-size: 11px;
+  color: var(--ink-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.dh-aud-body {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+.dh-aud-wave-box {
+  position: relative;
+  flex: 1 1 auto;
+  height: 36px;
+  border-radius: 10px;
+  background: var(--recessed);
+  box-shadow: var(--sh-inset-sm);
+  overflow: hidden;
+  cursor: pointer;
+}
+.dh-aud-wave-bars {
+  position: absolute;
+  inset: 4px 6px;
+  display: flex;
+  align-items: center;
+  gap: 1.5px;
+  pointer-events: none;
+}
+.dh-aud-wave-bars .ed-wave-bar {
+  background: rgba(28, 30, 36, 0.36);
+}
+.dh-aud-empty-lbl {
+  width: 100%;
+  text-align: center;
+  font-size: 10.5px;
+  color: var(--ink-3);
+}
+.dh-aud-progress {
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 0%;
+  background: rgba(44, 122, 82, 0.18);
+  pointer-events: none;
+}
+.dh-aud-playhead {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0%;
+  width: 2px;
+  background: var(--ok);
+  pointer-events: none;
+}
+.dh-aud-tc {
+  font-size: 11px;
+  min-width: 82px;
+  white-space: nowrap;
+  flex-shrink: 0;
+  text-align: center;
+  margin-left: 0;
+}
+.dh-aud-vol {
+  width: 62px;
+  flex-shrink: 0;
+}
+
+.dh-compat-tip {
+  padding: 5px 9px;
+  border-radius: 9px;
+  background: var(--recessed-soft);
+  box-shadow: var(--sh-inset-sm);
+  font-size: 10.5px;
+  color: var(--ink-2);
+  line-height: 1.38;
+}
+.dh-compat-tip:empty {
+  display: none;
+}

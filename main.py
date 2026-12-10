@@ -116,6 +116,7 @@ def main() -> int:
     if len(sys.argv) >= 3 and sys.argv[1] == "--self-test-studio":
         import json
         import sherpa_onnx  # noqa: F401
+        from videdown.digital_human import get_digital_human_models_catalog
         from videdown.hardware import detect_hardware
         from videdown.media_server import LocalMediaServer
         from videdown.runtime_manager import workers_dir
@@ -133,6 +134,7 @@ def main() -> int:
                 "hardware": detect_hardware("auto"),
                 "workers_bundled": sorted(p.name for p in wdir.glob("*_worker.py")) if wdir.is_dir() else [],
                 "whisper_models_count": len(get_whisper_models_catalog("auto")),
+                "dh_models_count": len(get_digital_human_models_catalog("auto")),
                 "models": get_studio_model_status(),
                 "voices_count": len(list_voice_profiles()),
                 "media_port": ms._port,

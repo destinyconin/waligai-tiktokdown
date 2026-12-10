@@ -2,7 +2,18 @@
 
 基于 [yt-dlp](https://github.com/yt-dlp/yt-dlp) 封装的全平台视频与音频桌面客户端（Windows · Python + Edge WebView2），采用极简浅灰新拟态（Soft UI / Neumorphism）视觉风格，**下载安装包一键安装到桌面，双击直接使用，全程无需命令行**。
 
-## 核心特性（v1.1.0）
+## 核心特性（v1.2.0）
+
+- **通用「数字人」创作工作台**（位于顶部导航栏首位，在「字幕编辑」之前）：
+  - **五大顶流开源数字人全版本自由选择 + 自动弹窗一键部署**：
+    - **蚂蚁 EchoMimic**：`V3 Flash`（最新 AAAI 2026 · 8 步极速 768P）、`V3`、`V2 半身数字人`、`V1 加速版`、`V1`；
+    - **字节 LatentSync**：`1.6`（512×512 高清唇齿细节对口型）、`1.5`（8GB 显存友好）；
+    - **快手可灵 LivePortrait**：`Human v1`（高速肖像表情迁移与边缘融合）、`Animals`（萌宠开口动画）；
+    - **复旦 Hallo**：`Hallo 3`（CVPR 2025 Video-DiT 动态背景）、`Hallo 2`（长时长高分辨率）、`Hallo 1`；
+    - **MeiGen InfiniteTalk**：`Single 480P`、`Single 720P`、`Multi 480P`（无限时长头身口型全联动）；
+    - 内置 **快速音画预览（FFmpeg · 无显卡立即可用）** 与 **远程 GPU 推理服务 API**（无独显也可对接云端 4090/5090 节点）；选择任意未部署版本自动弹出与 Whisper/语音一致的一键自动部署弹窗（按 RTX 50/40 CUDA 12.8 或 CPU 自动配置隔离环境与断点续传下载）；
+  - **多模式可视化预览 + 驱动音频试听甲板**：支持上传人物照片（JPG/PNG/WEBP）或实拍视频（MP4/MOV/MKV）及一键导入已下载视频，提供 **原始形象 / 生成成品 / 左右并排对比** 三种预览模式；下方集成 **驱动音频试听区**（真实波形、点击跳转试听、音量控制与 WAV 导出）；
+  - **无缝直连「声音克隆 & 音频」与「音频分离 & BGM 混音」**：在数字人页面右侧直接接入共享音色库与全系列 23 个声音克隆模型（GPT-SoVITS V5~V2 / IndexTTS 2.5~1.0 / Qwen3-TTS / ZipVoice），生成克隆配音后自动绑定为数字人驱动音频；支持 UVR 本地分离纯人声/纯伴奏并在生成数字人成品时保留 BGM 混音；成品一键 **「送至字幕编辑」** 添加抖音美好体特效字幕。
 
 - **独立「字幕编辑、声音克隆与音频分离工作台」**：
   - 顶部导航栏首位新增 **「字幕编辑」**，支持一键导入刚刚下载的视频、本机视频或 `.srt/.vtt` 字幕，内置本地流媒体预览播放器与 **四轨可视化时间线（视频轨 / 独立原音轨 / 字幕轨 / 克隆配音轨）**；
@@ -30,7 +41,7 @@
 
 ## 下载与安装（普通用户）
 
-1. 前往本仓库 [Releases](https://github.com/destinyconin/waligai-tiktokdown/releases) 下载最新版 `TikTokDown-Setup-v1.1.0.exe`。
+1. 前往本仓库 [Releases](https://github.com/destinyconin/waligai-tiktokdown/releases) 下载最新版 `TikTokDown-Setup-v1.2.0.exe`。
 2. 双击安装程序，点击「一键安装到桌面」（无需管理员权限）。
 3. 双击桌面 **`TikTok Down`** 图标即可使用。
 
@@ -44,7 +55,7 @@ pip install -r requirements.txt
 # 直接运行
 python main.py
 
-# 打包 TikTokDown.exe 与 TikTokDown-Setup-v1.1.0.exe 并安装到桌面
+# 打包 TikTokDown.exe 与 TikTokDown-Setup-v1.2.0.exe 并安装到桌面
 python build_exe.py --install
 ```
 

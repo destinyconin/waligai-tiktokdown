@@ -5,12 +5,13 @@
   const URL_RE = /https?:\/\/[^\s<>"'）】》\]]+/gi;
 
   const state = {
-    env: { ytdlp_version: "", ffmpeg_ok: true, ffmpeg_path: "", version: "1.1.0" },
+    env: { ytdlp_version: "", ffmpeg_ok: true, ffmpeg_path: "", version: "1.2.0" },
     settings: {},
     hardware: null,
     runtimeSummary: null,
     whisperModels: [],
     voiceModels: [],
+    digitalHumanModels: [],
     lastReadyWhisper: "base",
     aiFilter: "all",
     deploy: { active: false, jobId: "", targetType: "", targetId: "", onSuccess: null, onCancel: null, doneOk: false },
@@ -726,6 +727,7 @@
     });
     if (tab === "history") renderHistory();
     if (tab === "favorites") renderFavorites();
+    if (tab === "avatar" && window.TikTokDownAvatar) window.TikTokDownAvatar.onTabActivated();
     if (tab === "editor" && window.TikTokDownStudio) window.TikTokDownStudio.onTabActivated();
   }
 
@@ -1086,6 +1088,7 @@
     if (payload.runtime_summary) state.runtimeSummary = payload.runtime_summary;
     if (payload.whisper_models) state.whisperModels = payload.whisper_models;
     if (payload.voice_models) state.voiceModels = payload.voice_models;
+    if (payload.digital_human_models) state.digitalHumanModels = payload.digital_human_models;
     renderWhisperSelect(state.settings.whisper_model || $("set-whisper-model").value || "base");
     renderAiManagerTab();
     if (window.TikTokDownStudio && window.TikTokDownStudio.syncCatalogs) {
@@ -1093,6 +1096,13 @@
         hardware: state.hardware,
         voice_models: state.voiceModels,
         whisper_models: state.whisperModels,
+      });
+    }
+    if (window.TikTokDownAvatar && window.TikTokDownAvatar.syncCatalogs) {
+      window.TikTokDownAvatar.syncCatalogs({
+        hardware: state.hardware,
+        voice_models: state.voiceModels,
+        digital_human_models: state.digitalHumanModels,
       });
     }
   }
@@ -1193,6 +1203,13 @@
           pushRow("voice", m, m.group ? m.group.split("（")[0] : m.engine);
         }
       });
+    if (f === "all" || f === "digital_human") {
+      state.digitalHumanModels
+        .filter((m) => m.kind === "managed_dh")
+        .forEach((m) => {
+          pushRow("digital_human", m, m.group ? m.group.split("（")[0] : "数字人模型");
+        });
+    }
 
     box.innerHTML = rows.join("") || `<div style="font-size:12px;color:var(--ink-3);padding:12px;text-align:center;">暂无模型记录</div>`;
 
@@ -1237,7 +1254,12 @@
       $("ai-deploy-modal").hidden = false;
       return;
     }
-    const list = targetType === "whisper" ? state.whisperModels : state.voiceModels;
+    const list =
+      targetType === "whisper"
+        ? state.whisperModels
+        : targetType === "digital_human"
+          ? state.digitalHumanModels
+          : state.voiceModels;
     const m = list.find((x) => x.id === targetId);
     if (!m) return;
 
@@ -1632,6 +1654,9 @@
         $("btn-dep-start").textContent = "重试部署";
         $("dep-mirror-row").hidden = false;
       }
+      return;
+    }
+    if (window.TikTokDownAvatar && window.TikTokDownAvatar.handleEvent(name, payload)) {
       return;
     }
     if (window.TikTokDownStudio && window.TikTokDownStudio.handleEvent(name, payload)) {
@@ -2424,6 +2449,7 @@
     state.runtimeSummary = data.runtime_summary || null;
     state.whisperModels = wmOpts;
     state.voiceModels = data.voice_models || [];
+    state.digitalHumanModels = data.digital_human_models || [];
     renderWhisperSelect(state.settings.whisper_model || "base");
     renderAiManagerTab();
     const fontOpts = (state.subtitleFonts || [])
@@ -2441,6 +2467,7 @@
     renderEdgeCookies();
     setIdleFooter();
     if (window.TikTokDownStudio) window.TikTokDownStudio.init(data);
+    if (window.TikTokDownAvatar) window.TikTokDownAvatar.init(data);
 
     // Auto-check yt-dlp updates shortly after opening
     api().trigger_startup_update_check();

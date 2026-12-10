@@ -1253,6 +1253,9 @@
           if (r && r.ok) {
             ed.voices = r.voices || [];
             renderVoiceLibrary();
+            if (window.TikTokDownAvatar && window.TikTokDownAvatar.syncVoices) {
+              window.TikTokDownAvatar.syncVoices(ed.voices);
+            }
             toast("已删除音色");
           }
         }
@@ -2079,6 +2082,9 @@
         renderVoiceLibrary();
         if (r.voice) $("ed-tts-voice-sel").value = r.voice.id;
         renderVoiceLibrary();
+        if (window.TikTokDownAvatar && window.TikTokDownAvatar.syncVoices) {
+          window.TikTokDownAvatar.syncVoices(ed.voices);
+        }
         toast(`已保存音色「${r.voice.name}」，现在可输入文字生成配音`);
       } else {
         toast((r && r.error) || "保存音色失败");
@@ -2349,6 +2355,11 @@
         ed.voiceModels = data.voice_models;
         renderVoiceModelsUI();
       }
+    },
+
+    syncVoices(voices) {
+      ed.voices = voices || [];
+      renderVoiceLibrary();
     },
 
     onTabActivated() {

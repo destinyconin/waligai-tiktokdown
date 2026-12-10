@@ -21,6 +21,15 @@ from .edge_cookies import (
     sync_from_system_edge,
     sync_from_webview2,
 )
+from .digital_human import (
+    cancel_digital_human_generation,
+    deploy_digital_human_model,
+    generate_digital_human,
+    get_digital_human_models_catalog,
+    probe_avatar_source,
+    probe_driving_audio,
+    uninstall_digital_human_model,
+)
 from .engine import DownloadEngine, extract_urls, load_thumb_data_uri
 from .hardware import detect_hardware
 from .media_server import LocalMediaServer
@@ -243,6 +252,7 @@ class AppBridge:
             "voices": self._hydrate_voices(list_voice_profiles()),
             "studio_models": get_studio_model_status(),
             "voice_models": get_voice_models_catalog(self.settings.ai_compute_device),
+            "digital_human_models": get_digital_human_models_catalog(self.settings.ai_compute_device),
             "qwen3_speakers": QWEN3_CUSTOM_SPEAKERS,
             "prosody_styles": PROSODY_STYLES,
         }
@@ -848,114 +858,8 @@ class AppBridge:
             "runtime_summary": get_runtime_storage_summary(self.settings.ai_compute_device),
             "whisper_models": get_whisper_models_catalog(self.settings.ai_compute_device),
             "voice_models": get_voice_models_catalog(self.settings.ai_compute_device),
+            "digital_human_models": get_digital_human_models_catalog(self.settings.ai_compute_device),
         }
-
-    # --------------------------------------------------------------- AI Hardware & One-Click Model Deployment
-    def get_ai_status(self) -> dict[str, Any]:
-        dev = self.settings.ai_compute_device
-        return {
-            "ok": True,
-            "hardware": detect_hardware(dev),
-            "runtime_summary": get_runtime_storage_summary(dev),
-            "whisper_models": get_whisper_models_catalog(dev),
-            "voice_models": get_voice_models_catalog(dev),
-        }
-
-    def start_model_deploy(self, target_type: str, target_id: str, mirror_pref: str = "") -> dict[str, Any]:
-        ttype = (target_type or "").strip().lower()
-        tid = (target_id or "").strip()
-        if ttype not in ("voice", "whisper") or not tid:
-            return {"ok": False, "error": "无效的部署目标"}
-        if mirror_pref and mirror_pref in ("auto", "hf_mirror", "official"):
-            self.settings.ai_mirror = mirror_pref
-            self.settings.save()
-        eff_mirror = mirror_pref or self.settings.ai_mirror or "auto"
-        job_id = f"dep_{ttype}_{tid}_{int(time.time() * 1000)}"
-        cancel_ev = register_deploy_job(job_id)
-
-        def worker() -> None:
-            try:
-                self.engine.log("app", f"开始一键自动部署 [{ttype}] {tid}（设备策略={self.settings.ai_compute_device}）", "[AI部署] ")
-
-                def on_prog(ev_data: dict[str, Any]) -> None:
-                    self._push_event("model_deploy_progress", ev_data)
-
-                if ttype == "whisper":
-                    res = deploy_whisper_model(
-                        tid,
-                        device_pref=self.settings.ai_compute_device,
-                        mirror_pref=eff_mirror,
-                        proxy=self.settings.proxy,
-                        job_id=job_id,
-                        cancel_ev=cancel_ev,
-                        progress_cb=on_prog,
-                    )
-                    if res.get("ok"):
-                        self.settings.whisper_model = tid
-                        self.settings.save()
-                else:
-                    res = deploy_voice_model(
-                        tid,
-                        device_pref=self.settings.ai_compute_device,
-                        mirror_pref=eff_mirror,
-                        proxy=self.settings.proxy,
-                        job_id=job_id,
-                        cancel_ev=cancel_ev,
-                        progress_cb=on_prog,
-                    )
-
-                dev = self.settings.ai_compute_device
-                payload = {
-                    **res,
-                    "job_id": job_id,
-                    "target_type": ttype,
-                    "target_id": tid,
-                    "settings": self.settings.to_dict(),
-                    "hardware": detect_hardware(dev),
-                    "runtime_summary": get_runtime_storage_summary(dev),
-                    "whisper_models": get_whisper_models_catalog(dev),
-                    "voice_models": get_voice_models_catalog(dev),
-                }
-                if res.get("ok"):
-                    self.engine.log("app", f"AI 模型部署完成并可直接使用：[{ttype}] {tid}", "[AI部署] ")
-                elif res.get("cancelled"):
-                    self.engine.log("info", f"已取消部署：[{ttype}] {tid}", "[AI部署] ")
-                else:
-                    self.engine.log("error", f"部署失败：[{ttype}] {tid} -> {res.get('error')}", "[AI部署] ")
-                self._push_event("model_deploy_done", payload)
-            finally:
-                finish_deploy_job(job_id)
-
-        threading.Thread(target=worker, daemon=True).start()
-        return {"ok": True, "started": True, "job_id": job_id}
-
-    def cancel_model_deploy(self, job_id: str) -> dict[str, Any]:
-        cancelled = cancel_deploy_job(str(job_id or ""))
-        return {"ok": True, "cancelled": cancelled}
-
-    def uninstall_ai_model(self, target_type: str, target_id: str) -> dict[str, Any]:
-        ttype = (target_type or "").strip().lower()
-        tid = (target_id or "").strip()
-        if ttype == "whisper":
-            res = uninstall_whisper_model(tid)
-        elif ttype == "voice":
-            res = uninstall_voice_model(tid)
-        else:
-            return {"ok": False, "error": "未知模型类型"}
-        dev = self.settings.ai_compute_device
-        return {
-            **res,
-            "hardware": detect_hardware(dev),
-            "runtime_summary": get_runtime_storage_summary(dev),
-            "whisper_models": get_whisper_models_catalog(dev),
-            "voice_models": get_voice_models_catalog(dev),
-        }
-
-    def unload_ai_workers(self) -> dict[str, Any]:
-        WORKER_POOL.unload_all()
-        clear_whisper_cache()
-        self.engine.log("app", "已卸载驻留 AI 推理进程并释放显存/内存", "[AI算力] ")
-        return {"ok": True}
 
     def reset_settings(self) -> dict[str, Any]:
         fresh = Settings()
@@ -974,6 +878,7 @@ class AppBridge:
             "runtime_summary": get_runtime_storage_summary(self.settings.ai_compute_device),
             "whisper_models": get_whisper_models_catalog(self.settings.ai_compute_device),
             "voice_models": get_voice_models_catalog(self.settings.ai_compute_device),
+            "digital_human_models": get_digital_human_models_catalog(self.settings.ai_compute_device),
         }
 
     # --------------------------------------------------------------- AI Hardware & One-Click Model Deployment
@@ -985,12 +890,13 @@ class AppBridge:
             "runtime_summary": get_runtime_storage_summary(dev),
             "whisper_models": get_whisper_models_catalog(dev),
             "voice_models": get_voice_models_catalog(dev),
+            "digital_human_models": get_digital_human_models_catalog(dev),
         }
 
     def start_model_deploy(self, target_type: str, target_id: str, mirror_pref: str = "") -> dict[str, Any]:
         ttype = (target_type or "").strip().lower()
         tid = (target_id or "").strip()
-        if ttype not in ("voice", "whisper") or not tid:
+        if ttype not in ("voice", "whisper", "digital_human") or not tid:
             return {"ok": False, "error": "无效的部署目标"}
         if mirror_pref and mirror_pref in ("auto", "hf_mirror", "official"):
             self.settings.ai_mirror = mirror_pref
@@ -1019,6 +925,16 @@ class AppBridge:
                     if res.get("ok"):
                         self.settings.whisper_model = tid
                         self.settings.save()
+                elif ttype == "digital_human":
+                    res = deploy_digital_human_model(
+                        tid,
+                        device_pref=self.settings.ai_compute_device,
+                        mirror_pref=eff_mirror,
+                        proxy=self.settings.proxy,
+                        job_id=job_id,
+                        cancel_ev=cancel_ev,
+                        progress_cb=on_prog,
+                    )
                 else:
                     res = deploy_voice_model(
                         tid,
@@ -1041,6 +957,7 @@ class AppBridge:
                     "runtime_summary": get_runtime_storage_summary(dev),
                     "whisper_models": get_whisper_models_catalog(dev),
                     "voice_models": get_voice_models_catalog(dev),
+                    "digital_human_models": get_digital_human_models_catalog(dev),
                 }
                 if res.get("ok"):
                     self.engine.log("app", f"AI 模型部署完成并可直接使用：[{ttype}] {tid}", "[AI部署] ")
@@ -1066,6 +983,8 @@ class AppBridge:
             res = uninstall_whisper_model(tid)
         elif ttype == "voice":
             res = uninstall_voice_model(tid)
+        elif ttype == "digital_human":
+            res = uninstall_digital_human_model(tid)
         else:
             return {"ok": False, "error": "未知模型类型"}
         dev = self.settings.ai_compute_device
@@ -1075,6 +994,7 @@ class AppBridge:
             "runtime_summary": get_runtime_storage_summary(dev),
             "whisper_models": get_whisper_models_catalog(dev),
             "voice_models": get_voice_models_catalog(dev),
+            "digital_human_models": get_digital_human_models_catalog(dev),
         }
 
     def unload_ai_workers(self) -> dict[str, Any]:
@@ -1679,6 +1599,129 @@ class AppBridge:
 
         threading.Thread(target=worker, daemon=True).start()
         return {"ok": True, "started": True}
+
+    # --------------------------------------------------------------- Digital Human Studio (EchoMimic / LatentSync / LivePortrait / Hallo / InfiniteTalk)
+    def dh_pick_source(self) -> dict[str, Any]:
+        if not self._window:
+            return {"ok": False}
+        res = self._window.create_file_dialog(
+            webview.FileDialog.OPEN,
+            directory=self.settings.output_dir or default_download_dir(),
+            file_types=(
+                "人物图片或视频 (*.jpg;*.jpeg;*.png;*.webp;*.mp4;*.mkv;*.mov;*.webm;*.m4v)",
+                "图片文件 (*.jpg;*.jpeg;*.png;*.webp)",
+                "视频文件 (*.mp4;*.mkv;*.mov;*.webm;*.m4v)",
+                "所有文件 (*.*)",
+            ),
+        )
+        if not res:
+            return {"ok": False, "cancelled": True}
+        return self.dh_load_source(os.path.normpath(res[0]))
+
+    def dh_load_source(self, filepath: str) -> dict[str, Any]:
+        ff = find_ffmpeg(self.settings)
+        if not ff:
+            return {"ok": False, "error": "未检测到 FFmpeg，请先配置 FFmpeg"}
+        info = probe_avatar_source(filepath, ff)
+        if not info.get("ok"):
+            return info
+        info["url"] = self.media_server.register(info["path"])
+        self.engine.log("app", f"数字人加载形象素材：{info['name']} ({info['media_type']} {info['width']}x{info['height']})", "[数字人] ")
+        return info
+
+    def dh_pick_driving_video(self) -> dict[str, Any]:
+        if not self._window:
+            return {"ok": False}
+        res = self._window.create_file_dialog(
+            webview.FileDialog.OPEN,
+            directory=self.settings.output_dir or default_download_dir(),
+            file_types=("驱动动作视频 (*.mp4;*.mkv;*.mov;*.webm)", "所有文件 (*.*)"),
+        )
+        if not res:
+            return {"ok": False, "cancelled": True}
+        fp = os.path.normpath(res[0])
+        ff = find_ffmpeg(self.settings)
+        info = probe_avatar_source(fp, ff) if ff else {"ok": True, "path": fp, "name": os.path.basename(fp)}
+        if info.get("ok"):
+            info["url"] = self.media_server.register(info["path"])
+        return info
+
+    def dh_pick_audio(self) -> dict[str, Any]:
+        if not self._window:
+            return {"ok": False}
+        res = self._window.create_file_dialog(
+            webview.FileDialog.OPEN,
+            directory=self.settings.output_dir or default_download_dir(),
+            file_types=(
+                "音频或视频文件 (*.wav;*.mp3;*.m4a;*.flac;*.ogg;*.aac;*.mp4;*.mkv;*.mov)",
+                "所有文件 (*.*)",
+            ),
+        )
+        if not res:
+            return {"ok": False, "cancelled": True}
+        return self.dh_load_audio(os.path.normpath(res[0]))
+
+    def dh_load_audio(self, filepath: str) -> dict[str, Any]:
+        ff = find_ffmpeg(self.settings)
+        if not ff:
+            return {"ok": False, "error": "未检测到 FFmpeg"}
+        info = probe_driving_audio(filepath, ff)
+        if not info.get("ok"):
+            return info
+        info["url"] = self.media_server.register(info["path"])
+        self.engine.log("app", f"数字人加载驱动音频：{info['name']} ({info['duration']}s)", "[数字人] ")
+        return info
+
+    def dh_generate(self, payload: dict[str, Any]) -> dict[str, Any]:
+        p = payload or {}
+        model_id = str(p.get("model_id") or "dh_quick_compose")
+        source_path = str(p.get("source_path") or "").strip()
+        audio_path = str(p.get("audio_path") or "").strip()
+        ff = find_ffmpeg(self.settings)
+        if not ff:
+            return {"ok": False, "error": "未检测到 FFmpeg"}
+        if not source_path or not os.path.isfile(source_path):
+            return {"ok": False, "error": "请先上传人物图片或视频素材"}
+
+        def worker() -> None:
+            self.engine.log("app", f"开始生成数字人视频（引擎={model_id}）...", "[数字人] ")
+            res = generate_digital_human(
+                model_id=model_id,
+                source_path=source_path,
+                audio_path=audio_path,
+                driving_video_path=str(p.get("driving_video_path") or ""),
+                bgm_path=str(p.get("bgm_path") or ""),
+                bgm_volume=float(p.get("bgm_volume") or 0.0),
+                prompt=str(p.get("prompt") or ""),
+                resolution=str(p.get("resolution") or "auto"),
+                fps=int(p.get("fps") or 25),
+                steps=int(p.get("steps") or 20),
+                audio_cfg=float(p.get("audio_cfg") or 2.5),
+                visual_cfg=float(p.get("visual_cfg") or 4.0),
+                motion_scale=float(p.get("motion_scale") or 1.0),
+                seed=int(p.get("seed") if p.get("seed") is not None else -1),
+                face_enhance=bool(p.get("face_enhance", True)),
+                low_vram=bool(p.get("low_vram", True)),
+                api_url=str(p.get("api_url") or ""),
+                api_key=str(p.get("api_key") or ""),
+                device_pref=self.settings.ai_compute_device,
+                ffmpeg_bin=ff,
+                out_dir=self.settings.output_dir or default_download_dir(),
+                on_progress=lambda pct, msg: self._push_event("dh_progress", {"percent": pct, "message": msg}),
+            )
+            if res.get("ok") and res.get("output_path"):
+                res["url"] = self.media_server.register(res["output_path"])
+                self.engine.log("app", f"数字人视频生成完成：{res['output_path']}", "[数字人] ")
+            else:
+                self.engine.log("error", res.get("error", "数字人生成失败"), "[数字人] ")
+            self._push_event("dh_done", res)
+
+        threading.Thread(target=worker, daemon=True).start()
+        return {"ok": True, "started": True}
+
+    def dh_cancel(self) -> dict[str, Any]:
+        cancel_digital_human_generation()
+        return {"ok": True}
 
     def shutdown(self) -> None:
         self._sync_stop.set()
