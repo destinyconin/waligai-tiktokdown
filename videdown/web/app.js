@@ -5,7 +5,7 @@
   const URL_RE = /https?:\/\/[^\s<>"'）】》\]]+/gi;
 
   const state = {
-    env: { ytdlp_version: "", ffmpeg_ok: true, ffmpeg_path: "", version: "1.2.0" },
+    env: { ytdlp_version: "", ffmpeg_ok: true, ffmpeg_path: "", version: "1.2.1" },
     settings: {},
     hardware: null,
     runtimeSummary: null,
@@ -32,6 +32,7 @@
     edgeCookies: null,
     lastFailedUrl: "",
     activeTab: "download",
+    activeQueueTab: "queue",
     errorModalText: "",
     phash: { src: null, outputPath: "", running: false, cmpA: null, cmpB: null },
   };
@@ -65,6 +66,13 @@
     const d = new Date(ts * 1000);
     const pad = (n) => String(n).padStart(2, "0");
     return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  }
+
+  function fmtShortDate(ts) {
+    if (!ts) return "";
+    const d = new Date(ts * 1000);
+    const pad = (n) => String(n).padStart(2, "0");
+    return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
   }
 
   function toast(msg) {
@@ -362,10 +370,25 @@
   }
 
   // ------------------------------------------------------------------ queue
+  function switchQueueTab(qtab) {
+    state.activeQueueTab = qtab;
+    document.querySelectorAll(".queue-tab-btn").forEach((b) => {
+      const on = b.dataset.qtab === qtab;
+      b.classList.toggle("active", on);
+      b.setAttribute("aria-selected", on ? "true" : "false");
+    });
+    document.querySelectorAll(".qtab-pane").forEach((p) => {
+      p.classList.toggle("active", p.id === `qpane-${qtab}`);
+    });
+    if (qtab === "history") renderHistory();
+    if (qtab === "favorites") renderFavorites();
+  }
+
   function renderQueue() {
     const list = $("queue-list");
     const empty = $("queue-empty");
     const pill = $("queue-active-pill");
+    const badge = $("qtab-queue-count");
 
     const activeCount = state.tasks.filter((t) => ["queued", "running", "postprocessing"].includes(t.state)).length;
     if (activeCount > 0) {
@@ -375,13 +398,21 @@
       pill.textContent = state.tasks.length ? `共 ${state.tasks.length} 项` : "空闲";
       pill.classList.remove("active");
     }
+    if (badge) {
+      const n = activeCount > 0 ? activeCount : state.tasks.length;
+      badge.textContent = n;
+      badge.hidden = n === 0;
+      badge.classList.toggle("busy", activeCount > 0);
+    }
 
     if (!state.tasks.length) {
       list.innerHTML = "";
+      list.hidden = true;
       empty.hidden = false;
       setIdleFooter();
       return;
     }
+    list.hidden = false;
     empty.hidden = true;
 
     list.innerHTML = state.tasks.map(renderTaskCard).join("");
@@ -561,45 +592,48 @@
         (x.uploader || "").toLowerCase().includes(q) ||
         (x.quality_tag || "").toLowerCase().includes(q)
     );
-    $("history-count-tag").textContent = `${state.history.length} 条记录`;
+    $("history-count-tag").textContent = `${state.history.length} 条`;
     const list = $("history-list");
+    list.hidden = items.length === 0;
     $("history-empty").hidden = items.length > 0;
     list.innerHTML = items
       .map(
         (h) => `
-      <article class="record-card">
-        <div class="record-thumb">
-          ${h.thumb_data ? `<img src="${h.thumb_data}" alt="" />` : `<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="3" y="5" width="18" height="14" rx="3"/><polygon points="10 9 15 12 10 15" fill="currentColor" stroke="none"/></svg>`}
+      <article class="task-card q-record-card">
+        <div class="task-thumb">
+          ${h.thumb_data ? `<img src="${h.thumb_data}" alt="" />` : `<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="3" y="5" width="18" height="14" rx="3"/><polygon points="10 9 15 12 10 15" fill="currentColor" stroke="none"/></svg>`}
           ${h.duration_str ? `<span class="task-thumb-dur">${esc(h.duration_str)}</span>` : ""}
         </div>
-        <div class="record-info">
-          <div class="record-title" title="${esc(h.title)}">${esc(h.title)}</div>
-          <div class="record-sub">
-            <span class="task-badge">${esc(h.quality_tag || "MP4")}</span>
-            <span>${esc(h.size_text || "")}</span>
-            <span>${esc(fmtDate(h.created_at))}</span>
+        <div class="task-body">
+          <div class="task-title" title="${esc(h.title)}">${esc(h.title)}</div>
+          <div class="q-rec-bottom">
+            <div class="q-rec-meta">
+              <span class="task-badge">${esc(h.quality_tag || "MP4")}</span>
+              ${h.size_text ? `<span>${esc(h.size_text)}</span>` : ""}
+              <span class="q-rec-ellipsis" title="${esc(fmtDate(h.created_at))}">${esc(fmtShortDate(h.created_at))}</span>
+            </div>
+            <div class="task-actions">
+              ${
+                h.filepath
+                  ? `<button class="task-micro-btn" data-h-act="edit-sub" data-id="${esc(h.id)}" title="在字幕编辑工作台打开">
+                      <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.1"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M7 13h5M7 16h10"/></svg>
+                    </button>
+                    <button class="task-micro-btn" data-h-act="play" data-id="${esc(h.id)}" title="打开文件">
+                      <svg viewBox="0 0 24 24" width="11" height="11" fill="currentColor"><polygon points="7 5 19 12 7 19 7 5"/></svg>
+                    </button>`
+                  : ""
+              }
+              <button class="task-micro-btn" data-h-act="reveal" data-id="${esc(h.id)}" title="打开所在文件夹">
+                <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+              </button>
+              <button class="task-micro-btn" data-h-act="redownload" data-id="${esc(h.id)}" title="重新解析/下载">
+                <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M23 4v6h-6"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+              </button>
+              <button class="task-micro-btn" data-h-act="del" data-id="${esc(h.id)}" title="删除记录">
+                <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"><path d="M18 6L6 18M6 6l12 12"/></svg>
+              </button>
+            </div>
           </div>
-        </div>
-        <div class="record-actions">
-          ${
-            h.filepath
-              ? `<button class="icon-circle-sm" data-h-act="edit-sub" data-id="${esc(h.id)}" title="在字幕编辑工作台打开">
-                  <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M7 13h5M7 16h10"/></svg>
-                </button>
-                <button class="icon-circle-sm" data-h-act="play" data-id="${esc(h.id)}" title="打开文件">
-                  <svg viewBox="0 0 24 24" width="13" height="13" fill="currentColor"><polygon points="7 5 19 12 7 19 7 5"/></svg>
-                </button>`
-              : ""
-          }
-          <button class="icon-circle-sm" data-h-act="reveal" data-id="${esc(h.id)}" title="打开所在文件夹">
-            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
-          </button>
-          <button class="icon-circle-sm" data-h-act="redownload" data-id="${esc(h.id)}" title="重新解析/下载">
-            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M23 4v6h-6"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
-          </button>
-          <button class="icon-circle-sm" data-h-act="del" data-id="${esc(h.id)}" title="删除记录">
-            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6L6 18M6 6l12 12"/></svg>
-          </button>
         </div>
       </article>`
       )
@@ -640,33 +674,35 @@
         (x.uploader || "").toLowerCase().includes(q) ||
         (x.url || "").toLowerCase().includes(q)
     );
-    $("fav-count-tag").textContent = `${state.favorites.length} 个收藏`;
+    $("fav-count-tag").textContent = `${state.favorites.length} 个`;
     const list = $("favorites-list");
+    list.hidden = items.length === 0;
     $("favorites-empty").hidden = items.length > 0;
     list.innerHTML = items
       .map(
         (f) => `
-      <article class="record-card">
-        <div class="record-thumb">
-          ${f.thumb_data ? `<img src="${f.thumb_data}" alt="" />` : `<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z"/></svg>`}
+      <article class="task-card q-record-card">
+        <div class="task-thumb">
+          ${f.thumb_data ? `<img src="${f.thumb_data}" alt="" />` : `<svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z"/></svg>`}
           ${f.duration_str ? `<span class="task-thumb-dur">${esc(f.duration_str)}</span>` : ""}
         </div>
-        <div class="record-info">
-          <div class="record-title" title="${esc(f.title)}">${esc(f.title)}</div>
-          <div class="record-sub">
-            ${f.extractor ? `<span class="task-badge">${esc(f.extractor)}</span>` : ""}
-            <span>${esc(f.uploader || "")}</span>
-            <span>${esc(fmtDate(f.created_at))}</span>
+        <div class="task-body">
+          <div class="task-title" title="${esc(f.title)}">${esc(f.title)}</div>
+          <div class="q-rec-bottom">
+            <div class="q-rec-meta">
+              ${f.extractor ? `<span class="task-badge">${esc(f.extractor)}</span>` : ""}
+              <span class="q-rec-ellipsis" title="${esc(f.uploader || fmtDate(f.created_at))}">${esc(f.uploader || fmtShortDate(f.created_at))}</span>
+            </div>
+            <div class="task-actions">
+              <button class="text-pill-btn q-parse-pill" data-f-act="parse" data-url="${esc(f.url)}">解析</button>
+              <button class="task-micro-btn" data-f-act="copy" data-url="${esc(f.url)}" title="复制链接">
+                <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+              </button>
+              <button class="task-micro-btn" data-f-act="del" data-url="${esc(f.url)}" title="取消收藏">
+                <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"><path d="M18 6L6 18M6 6l12 12"/></svg>
+              </button>
+            </div>
           </div>
-        </div>
-        <div class="record-actions">
-          <button class="neu-btn xs-btn" data-f-act="parse" data-url="${esc(f.url)}">解析下载</button>
-          <button class="icon-circle-sm" data-f-act="copy" data-url="${esc(f.url)}" title="复制链接">
-            <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
-          </button>
-          <button class="icon-circle-sm" data-f-act="del" data-url="${esc(f.url)}" title="取消收藏">
-            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6L6 18M6 6l12 12"/></svg>
-          </button>
         </div>
       </article>`
       )
@@ -716,6 +752,11 @@
 
   // ------------------------------------------------------------------ actions
   function switchTab(tab) {
+    if (tab === "history" || tab === "favorites") {
+      switchTab("download");
+      switchQueueTab(tab);
+      return;
+    }
     state.activeTab = tab;
     document.querySelectorAll(".nav-pill").forEach((b) => {
       const on = b.dataset.tab === tab;
@@ -725,8 +766,10 @@
     document.querySelectorAll(".view-panel").forEach((p) => {
       p.classList.toggle("active", p.id === `view-${tab}`);
     });
-    if (tab === "history") renderHistory();
-    if (tab === "favorites") renderFavorites();
+    if (tab === "download") {
+      if (state.activeQueueTab === "history") renderHistory();
+      if (state.activeQueueTab === "favorites") renderFavorites();
+    }
     if (tab === "avatar" && window.TikTokDownAvatar) window.TikTokDownAvatar.onTabActivated();
     if (tab === "editor" && window.TikTokDownStudio) window.TikTokDownStudio.onTabActivated();
   }
@@ -827,6 +870,7 @@
         }));
       const r = await api().start_download({ items, format: fmt, single_item: true });
       if (r.ok) {
+        switchQueueTab("queue");
         toast(`已将 ${r.count} 个视频加入下载队列`);
         updateDiskUi(r.disk);
       }
@@ -851,6 +895,7 @@
         };
         const r = await api().start_download({ items: [item], format: fmt, single_item: false });
         if (r.ok) {
+          switchQueueTab("queue");
           toast("已加入下载队列");
           updateDiskUi(r.disk);
         }
@@ -867,6 +912,7 @@
     const items = urls.map((u) => ({ url: u, title: u }));
     const r = await api().start_download({ items, format: fmt, single_item: false });
     if (r.ok) {
+      switchQueueTab("queue");
       toast(r.count > 1 ? `已批量加入 ${r.count} 个任务` : "已加入下载队列");
       $("url-input").value = "";
       onUrlInputChange();
@@ -1068,6 +1114,7 @@
       applyAiPayload(r);
       updateDiskUi(r.disk);
       syncQuickSubBar();
+      renderEdgeCookies();
       if (!state.parsed) resetToDefaultFormats();
       setIdleFooter();
       $("settings-modal").hidden = true;
@@ -1419,34 +1466,90 @@
     $("error-modal").hidden = false;
   }
 
-  // ------------------------------------------------------------------ edge cookies sync
+  // ------------------------------------------------------------------ cookies status & sync
+  const COOKIE_BROWSER_LABELS = {
+    chrome: { short: "Chrome", full: "Google Chrome" },
+    edge: { short: "Edge", full: "系统 Edge" },
+    firefox: { short: "Firefox", full: "Firefox" },
+    brave: { short: "Brave", full: "Brave" },
+    vivaldi: { short: "Vivaldi", full: "Vivaldi" },
+    opera: { short: "Opera", full: "Opera" },
+    chromium: { short: "Chromium", full: "Chromium" },
+  };
+
   function renderEdgeCookies() {
     const ec = state.edgeCookies || { exists: false, total: 0, platforms: [] };
     const enabled = state.settings.auto_sync_edge_cookies !== false;
-    const synced = ec.total > 0 && enabled;
+    const browserKey = (state.settings.cookies_browser || "").trim().toLowerCase();
+    const cookiesFile = (state.settings.cookies_file || "").trim();
+    const browserInfo = browserKey ? (COOKIE_BROWSER_LABELS[browserKey] || { short: browserKey, full: browserKey }) : null;
 
+    const synced = !!browserKey || !!cookiesFile || (ec.total > 0 && enabled);
+
+    const hBtn = $("btn-open-edge-sync");
     const hDot = $("header-edge-dot");
     if (hDot) hDot.classList.toggle("synced", synced);
+    const hLbl = $("header-cookies-label");
+    if (hLbl) hLbl.textContent = "Cookies";
     const hCnt = $("header-edge-count");
     if (hCnt) {
-      hCnt.textContent = ec.total || 0;
-      hCnt.hidden = !ec.total;
+      if (browserInfo) {
+        hCnt.textContent = browserInfo.short;
+        hCnt.hidden = false;
+      } else if (cookiesFile) {
+        hCnt.textContent = "TXT";
+        hCnt.hidden = false;
+      } else {
+        hCnt.textContent = ec.total || 0;
+        hCnt.hidden = !ec.total;
+      }
+    }
+    if (hBtn) {
+      if (browserInfo) {
+        hBtn.title = `当前生效来源：${browserInfo.full} 浏览器 Cookies（解析/下载时由 yt-dlp 直接读取；点击管理内置同步）`;
+      } else if (cookiesFile) {
+        hBtn.title = `当前生效来源：自定义文件 ${cookiesFile}（点击管理同步）`;
+      } else if (ec.total && enabled) {
+        hBtn.title = `当前生效来源：内置自动同步 Cookies（共 ${ec.total} 条，来源：${ec.last_source || "内置 Edge"}）；点击管理`;
+      } else {
+        hBtn.title = "管理 Cookies 来源与内置自动同步";
+      }
+    }
+
+    const ovBanner = $("edge-override-banner");
+    const ovText = $("edge-override-text");
+    if (ovBanner && ovText) {
+      if (browserInfo) {
+        ovText.textContent = `当前偏好设置已优先使用「${browserInfo.full}」浏览器 Cookies（下方已存的 ${ec.total || 0} 条内置同步 Cookies 暂未生效）。`;
+        ovBanner.hidden = false;
+      } else if (cookiesFile) {
+        ovText.textContent = `当前偏好设置已优先使用自定义 cookies.txt 文件（下方内置同步 Cookies 暂未生效）。`;
+        ovBanner.hidden = false;
+      } else {
+        ovBanner.hidden = true;
+      }
     }
 
     const setDesc = $("set-edge-status-desc");
     if (setDesc) {
-      setDesc.textContent = ec.total
-        ? `当前已同步保存 ${ec.total} 条 Edge Cookies（来源：${ec.last_source || "内置 Edge"}），解析下载自动生效`
-        : "解析与下载前自动同步保存内置 Edge 会话 Cookies，解决抖音、B站、YouTube 验证";
+      if (browserInfo) {
+        setDesc.textContent = `当前已选择直接读取「${browserInfo.full}」（内置已存 ${ec.total || 0} 条暂作备用）`;
+      } else if (cookiesFile) {
+        setDesc.textContent = `当前已选择自定义 cookies.txt 文件（内置已存 ${ec.total || 0} 条暂作备用）`;
+      } else {
+        setDesc.textContent = ec.total
+          ? `当前已同步保存 ${ec.total} 条内置 Cookies（来源：${ec.last_source || "内置 Edge"}），解析下载自动生效`
+          : "解析与下载前自动同步保存内置 Edge 会话 Cookies，解决抖音、B站、YouTube 验证";
+      }
     }
 
     const mDot = $("edge-modal-dot");
-    if (mDot) mDot.classList.toggle("synced", synced);
+    if (mDot) mDot.classList.toggle("synced", ec.total > 0 && enabled && !browserKey && !cookiesFile);
     const headline = $("edge-sum-headline");
     if (headline) {
       headline.textContent = ec.total
-        ? `已自动保存 ${ec.total} 条 Edge Cookies`
-        : "尚未同步 Edge Cookies";
+        ? `内置已自动保存 ${ec.total} 条 Cookies`
+        : "尚未同步内置 Cookies";
     }
     const meta = $("edge-sum-meta");
     if (meta) {
@@ -1786,7 +1889,7 @@
     } else if (name === "history_added") {
       state.history.unshift(payload);
       updateNavCounts();
-      if (state.activeTab === "history") renderHistory();
+      if (state.activeQueueTab === "history") renderHistory();
     } else if (name === "log") {
       appendLog(payload);
     }
@@ -1796,6 +1899,9 @@
   function wireDom() {
     document.querySelectorAll(".nav-pill").forEach((b) => {
       b.addEventListener("click", () => switchTab(b.dataset.tab));
+    });
+    document.querySelectorAll(".queue-tab-btn").forEach((b) => {
+      b.addEventListener("click", () => switchQueueTab(b.dataset.qtab));
     });
 
     const urlInput = $("url-input");
@@ -1838,6 +1944,15 @@
     });
     $("btn-close-edge").addEventListener("click", () => ($("edge-modal").hidden = true));
     $("btn-done-edge").addEventListener("click", () => ($("edge-modal").hidden = true));
+    $("btn-revert-builtin-cookies").addEventListener("click", async () => {
+      if (!api()) return;
+      const r = await api().save_settings({ cookies_browser: "", cookies_file: "", auto_sync_edge_cookies: true });
+      if (r && r.ok) {
+        state.settings = r.settings;
+        renderEdgeCookies();
+        toast("已切回内置 Cookies 自动同步");
+      }
+    });
     $("edge-modal-auto-toggle").addEventListener("change", async (e) => {
       if (!api()) return;
       const r = await api().save_settings({ auto_sync_edge_cookies: e.target.checked });
@@ -1918,6 +2033,7 @@
         state.favorites = r.favorites || [];
         updateNavCounts();
         updatePreviewFavButton();
+        if (state.activeQueueTab === "favorites") renderFavorites();
         toast(r.favorited ? "已添加到收藏夹" : "已取消收藏");
       }
     });
@@ -2268,6 +2384,7 @@
         state.settings = r.settings;
         state.defaultFormats = r.default_formats;
         updateDiskUi(r.disk);
+        renderEdgeCookies();
         openSettings("general");
         toast("已恢复默认设置");
       }
@@ -2464,6 +2581,8 @@
     updateDiskUi(data.disk);
     updateNavCounts();
     renderQueue();
+    renderHistory();
+    renderFavorites();
     renderEdgeCookies();
     setIdleFooter();
     if (window.TikTokDownStudio) window.TikTokDownStudio.init(data);

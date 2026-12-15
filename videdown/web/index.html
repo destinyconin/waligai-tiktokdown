@@ -20,7 +20,7 @@
         </div>
         <div class="brand-text">
           <span class="brand-name">TIKTOK DOWN</span>
-          <div class="twin-badge" title="TikTok Down v1.2.0">
+          <div class="twin-badge" title="TikTok Down v1.2.1">
             <span>TT</span><span>DL</span>
           </div>
         </div>
@@ -37,19 +37,11 @@
           <button class="nav-pill active" data-tab="download" role="tab" aria-selected="true">
             <span>解析下载</span>
           </button>
-          <button class="nav-pill" data-tab="history" role="tab" aria-selected="false">
-            <span>下载历史</span>
-            <span class="nav-count" id="nav-history-count" hidden>0</span>
-          </button>
-          <button class="nav-pill" data-tab="favorites" role="tab" aria-selected="false">
-            <span>收藏夹</span>
-            <span class="nav-count" id="nav-fav-count" hidden>0</span>
-          </button>
         </nav>
 
-        <button class="edge-pill-btn" id="btn-open-edge-sync" title="自动同步与管理 Edge 浏览器 Cookies">
+        <button class="edge-pill-btn" id="btn-open-edge-sync" title="管理 Cookies 来源与内置自动同步">
           <span class="edge-dot" id="header-edge-dot"></span>
-          <span>Edge Cookies</span>
+          <span id="header-cookies-label">Cookies</span>
           <span class="edge-count" id="header-edge-count" hidden>0</span>
         </button>
 
@@ -1375,14 +1367,27 @@
         </div>
       </section>
 
-      <!-- RIGHT PANEL: TASK QUEUE -->
+      <!-- RIGHT PANEL: TASK QUEUE / HISTORY / FAVORITES -->
       <aside class="panel-shell right-panel">
-        <div class="queue-header">
-          <div class="queue-title-wrap">
-            <h2>任务队列</h2>
+        <div class="queue-tabs" role="tablist" aria-label="右侧面板切换">
+          <button type="button" class="queue-tab-btn active" data-qtab="queue" role="tab" aria-selected="true">
+            <span>任务队列</span>
+            <span class="qtab-count" id="qtab-queue-count" hidden>0</span>
+          </button>
+          <button type="button" class="queue-tab-btn" data-qtab="history" role="tab" aria-selected="false">
+            <span>下载历史</span>
+            <span class="qtab-count" id="nav-history-count" hidden>0</span>
+          </button>
+          <button type="button" class="queue-tab-btn" data-qtab="favorites" role="tab" aria-selected="false">
+            <span>收藏夹</span>
+            <span class="qtab-count" id="nav-fav-count" hidden>0</span>
+          </button>
+        </div>
+
+        <!-- SUB-PANE 1: TASK QUEUE -->
+        <div class="qtab-pane active" id="qpane-queue">
+          <div class="queue-subbar">
             <span class="status-pill" id="queue-active-pill">空闲</span>
-          </div>
-          <div class="queue-actions">
             <button class="icon-circle-sm" id="btn-clear-done" title="清除已完成/已取消任务">
               <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                 <path d="M3 6h18" />
@@ -1391,71 +1396,87 @@
               </svg>
             </button>
           </div>
-        </div>
 
-        <div class="queue-list" id="queue-list"></div>
+          <div class="queue-list" id="queue-list"></div>
 
-        <div class="queue-empty" id="queue-empty">
-          <div class="dial-emblem small" aria-hidden="true">
-            <div class="dial-tick t1"></div>
-            <div class="dial-tick t2"></div>
-            <div class="dial-tick t3"></div>
-            <div class="dial-tick t4"></div>
-            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
-              <path d="M12 6v6l4 2" />
-            </svg>
-          </div>
-          <div class="empty-title">暂无进行中的任务</div>
-          <div class="empty-sub">下载任务将在这里实时显示进度与网速</div>
-        </div>
-      </aside>
-    </main>
-
-    <!-- ==================== VIEW 2: DOWNLOAD HISTORY ==================== -->
-    <main class="single-view view-panel" id="view-history">
-      <section class="panel-shell full-panel">
-        <div class="panel-toolbar">
-          <div class="toolbar-left">
-            <h2>下载历史</h2>
-            <span class="soft-tag" id="history-count-tag">0 条记录</span>
-          </div>
-          <div class="toolbar-right">
-            <div class="search-pill">
-              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
-              <input type="text" id="history-search" placeholder="搜索标题、作者或清晰度..." />
+          <div class="queue-empty" id="queue-empty">
+            <div class="dial-emblem small" aria-hidden="true">
+              <div class="dial-tick t1"></div>
+              <div class="dial-tick t2"></div>
+              <div class="dial-tick t3"></div>
+              <div class="dial-tick t4"></div>
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
+                <path d="M12 6v6l4 2" />
+              </svg>
             </div>
-            <button class="neu-btn sm-btn" id="btn-clear-history">清空历史</button>
+            <div class="empty-title">暂无进行中的任务</div>
+            <div class="empty-sub">下载任务将在这里实时显示进度与网速</div>
           </div>
         </div>
-        <div class="records-list" id="history-list"></div>
-        <div class="panel-empty" id="history-empty" hidden>
-          <div class="empty-title">还没有下载记录</div>
-          <div class="empty-sub">完成下载后，文件信息会自动归档到这里，支持一键播放与定位</div>
-        </div>
-      </section>
-    </main>
 
-    <!-- ==================== VIEW 3: FAVORITES ==================== -->
-    <main class="single-view view-panel" id="view-favorites">
-      <section class="panel-shell full-panel">
-        <div class="panel-toolbar">
-          <div class="toolbar-left">
-            <h2>收藏夹</h2>
-            <span class="soft-tag" id="fav-count-tag">0 个收藏</span>
+        <!-- SUB-PANE 2: DOWNLOAD HISTORY -->
+        <div class="qtab-pane" id="qpane-history">
+          <div class="queue-subbar">
+            <div class="search-pill q-search">
+              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
+              <input type="text" id="history-search" placeholder="搜索历史标题、作者或清晰度..." />
+            </div>
+            <span class="soft-tag q-count-tag" id="history-count-tag">0 条</span>
+            <button class="icon-circle-sm" id="btn-clear-history" title="清空全部下载历史">
+              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M3 6h18" />
+                <path d="M8 6V4h8v2" />
+                <path d="M6 6l1 14h10l1-14" />
+              </svg>
+            </button>
           </div>
-          <div class="toolbar-right">
-            <div class="search-pill">
-              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
+
+          <div class="queue-list" id="history-list"></div>
+
+          <div class="queue-empty" id="history-empty" hidden>
+            <div class="dial-emblem small" aria-hidden="true">
+              <div class="dial-tick t1"></div>
+              <div class="dial-tick t2"></div>
+              <div class="dial-tick t3"></div>
+              <div class="dial-tick t4"></div>
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M3 12a9 9 0 1 0 3-6.7L3 8" />
+                <path d="M3 3v5h5" />
+                <path d="M12 7v5l3 2" />
+              </svg>
+            </div>
+            <div class="empty-title">还没有下载记录</div>
+            <div class="empty-sub">完成下载后，文件会自动归档到这里，支持一键播放、剪辑与定位</div>
+          </div>
+        </div>
+
+        <!-- SUB-PANE 3: FAVORITES -->
+        <div class="qtab-pane" id="qpane-favorites">
+          <div class="queue-subbar">
+            <div class="search-pill q-search">
+              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
               <input type="text" id="fav-search" placeholder="搜索已收藏的视频..." />
             </div>
+            <span class="soft-tag q-count-tag" id="fav-count-tag">0 个</span>
+          </div>
+
+          <div class="queue-list" id="favorites-list"></div>
+
+          <div class="queue-empty" id="favorites-empty" hidden>
+            <div class="dial-emblem small" aria-hidden="true">
+              <div class="dial-tick t1"></div>
+              <div class="dial-tick t2"></div>
+              <div class="dial-tick t3"></div>
+              <div class="dial-tick t4"></div>
+              <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M12 20.4l-1.35-1.23C5.6 14.6 2.5 11.8 2.5 8.4 2.5 5.6 4.7 3.5 7.5 3.5c1.6 0 3.1.75 4.1 1.94L12 5.9l.4-.46A5.3 5.3 0 0 1 16.5 3.5c2.8 0 5 2.1 5 4.9 0 3.4-3.1 6.2-8.15 10.77L12 20.4z" />
+              </svg>
+            </div>
+            <div class="empty-title">收藏夹还是空的</div>
+            <div class="empty-sub">在左侧解析预览封面右上角点击心形图标，即可收藏常用视频</div>
           </div>
         </div>
-        <div class="records-list" id="favorites-list"></div>
-        <div class="panel-empty" id="favorites-empty" hidden>
-          <div class="empty-title">收藏夹还是空的</div>
-          <div class="empty-sub">在解析预览封面右上角点击心形图标，即可收藏常用视频或待下载资源</div>
-        </div>
-      </section>
+      </aside>
     </main>
 
     <!-- ==================== BOTTOM STATUS DOCK ==================== -->
@@ -1992,8 +2013,8 @@
     <div class="modal-sheet">
       <div class="modal-header">
         <div>
-          <h3>Edge Cookies 自动同步中心</h3>
-          <p class="modal-sub" id="edge-modal-sub">使用内置 Edge 内核自动同步并持久化保存 Cookies，无需手动导出</p>
+          <h3>Cookies 管理与自动同步中心</h3>
+          <p class="modal-sub" id="edge-modal-sub">支持内置 Edge 内核自动同步持久化保存，或在偏好设置中选择其他浏览器 / cookies.txt</p>
         </div>
         <button class="icon-circle-sm" id="btn-close-edge" title="关闭">
           <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M18 6L6 18M6 6l12 12"/></svg>
@@ -2001,6 +2022,11 @@
       </div>
 
       <div class="modal-body" style="display:flex;flex-direction:column;gap:14px;">
+        <div class="edge-override-banner" id="edge-override-banner" hidden>
+          <span id="edge-override-text"></span>
+          <button type="button" class="text-pill-btn" id="btn-revert-builtin-cookies">切回内置同步</button>
+        </div>
+
         <div class="edge-summary-card">
           <div class="edge-sum-left">
             <div class="edge-sum-title">

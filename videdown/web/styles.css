@@ -305,7 +305,7 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 }
 
 .edge-count {
-  padding: 1px 6px;
+  padding: 1px 7px;
   border-radius: 99px;
   background: var(--recessed);
   box-shadow: var(--sh-inset-sm);
@@ -313,6 +313,20 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
   font-weight: 700;
   color: var(--ink);
   font-variant-numeric: tabular-nums;
+}
+
+.edge-override-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 12px;
+  border-radius: 13px;
+  background: var(--ok-soft);
+  border: 1px solid rgba(44, 122, 82, 0.24);
+  font-size: 12px;
+  color: var(--ok);
+  line-height: 1.4;
 }
 
 .icon-circle-sm {
@@ -372,9 +386,9 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 }
 
 .right-panel {
-  flex: 0.9 1 0;
-  min-width: 340px;
-  padding: 20px 18px 16px;
+  flex: 0.92 1 0;
+  min-width: 360px;
+  padding: 14px 16px 14px;
 }
 
 .full-panel {
@@ -1341,8 +1355,166 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 }
 
 /* ==========================================================================
-   RIGHT PANEL: TASK QUEUE
+   RIGHT PANEL: INTEGRATED TASK QUEUE / DOWNLOAD HISTORY / FAVORITES
    ========================================================================== */
+
+.queue-tabs {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px;
+  margin-bottom: 10px;
+  border-radius: var(--radius-pill);
+  background: var(--recessed);
+  box-shadow: var(--sh-inset-sm);
+}
+
+.queue-tab-btn {
+  flex: 1 1 0;
+  min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 7px 8px;
+  border-radius: var(--radius-pill);
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--ink-2);
+  white-space: nowrap;
+  transition: all 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.queue-tab-btn:hover {
+  color: var(--ink);
+}
+
+.queue-tab-btn.active {
+  background: var(--surface-hi);
+  color: var(--ink);
+  font-weight: 700;
+  box-shadow: var(--sh-raise-sm);
+}
+
+.qtab-count {
+  min-width: 17px;
+  height: 17px;
+  padding: 0 5px;
+  border-radius: 99px;
+  background: var(--pill-tag-bg);
+  color: #fff;
+  font-size: 10px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  display: inline-grid;
+  place-items: center;
+}
+
+.queue-tab-btn.active .qtab-count {
+  background: var(--obsidian);
+}
+
+.qtab-count.busy {
+  background: var(--ok);
+}
+
+.qtab-pane {
+  display: none;
+  flex: 1 1 auto;
+  min-height: 0;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.qtab-pane.active {
+  display: flex;
+}
+
+.queue-subbar {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
+  padding: 0 2px;
+}
+
+.search-pill.q-search {
+  flex: 1 1 auto;
+  width: auto;
+  min-width: 0;
+  height: 32px;
+  padding: 0 11px;
+  gap: 6px;
+}
+
+.search-pill.q-search input {
+  font-size: 12px;
+}
+
+.q-count-tag {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.q-record-card {
+  padding: 10px 11px;
+  gap: 10px;
+}
+
+.q-record-card .task-thumb {
+  width: 80px;
+  height: 52px;
+}
+
+.q-record-card .task-body {
+  gap: 7px;
+}
+
+.q-rec-bottom {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
+}
+
+.q-rec-meta {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  font-size: 11px;
+  color: var(--ink-3);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.q-rec-ellipsis {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.q-record-card .task-actions {
+  gap: 4px;
+}
+
+.q-record-card .task-micro-btn {
+  width: 24px;
+  height: 24px;
+}
+
+.q-parse-pill {
+  height: 24px;
+  padding: 0 9px;
+  font-size: 11px;
+  font-weight: 600;
+}
 
 .queue-header {
   display: flex;

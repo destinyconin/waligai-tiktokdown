@@ -2,7 +2,7 @@
 
 基于 [yt-dlp](https://github.com/yt-dlp/yt-dlp) 封装的全平台视频与音频桌面客户端（Windows · Python + Edge WebView2），采用极简浅灰新拟态（Soft UI / Neumorphism）视觉风格，**下载安装包一键安装到桌面，双击直接使用，全程无需命令行**。
 
-## 核心特性（v1.2.0）
+## 核心特性（v1.2.1）
 
 - **通用「数字人」创作工作台**（位于顶部导航栏首位，在「字幕编辑」之前）：
   - **五大顶流开源数字人全版本自由选择 + 自动弹窗一键部署**：
@@ -37,11 +37,11 @@
   - 下载视频时一键勾选 **「镜像」**，自动对下载的视频执行水平镜像翻转（`hflip`）；若同时启用硬字幕，系统会在镜像后再执行 AI 识别与烧录，确保字幕始终正向清晰；每次下载自动隔离处理并按 `_镜像` / `_改哈希` / `_镜像_改哈希` 独立命名，同一链接多次下载互不覆盖、不会二次翻转；
   - 参考开源项目 [aetilius/pHash](https://github.com/aetilius/pHash) 实现 **图像/视频 DCT 64 位感知哈希** 与 **音频 Bark 频带感知哈希**，勾选 **「改哈希」** 后自动通过 FFmpeg 组合变换并闭环校验，自动升档直至将视频 DCT 汉明距离（默认 `≥ 20/64`）与音频 BER（默认 `≥ 35%`）拉出相似阈值之外；
   - 内置独立 **「pHash 工具 / 校验」** 窗口，支持对本机任意图片 / 视频 / 音频计算原始感知哈希、执行镜像与改哈希、可视化查看前后哈希距离对比，并支持任意两个本地文件的感知哈希相似度比对。
-- **极简双栏高效工作台**：动态画质与纯音频（FLAC / 320K MP3 / 128K MP3 / M4A）单选、原始流列表、播放列表勾选批量下载、多任务并发队列、下载历史归档与收藏夹管理。
+- **极简双栏高效工作台**：顶部主导航精简为 **`数字人 | 字幕编辑 | 解析下载`**，右侧面板直接整合 **任务队列 / 下载历史 / 收藏夹** 三标签（支持搜索筛选、实时计数、点击下载自动切回队列）；顶部 **`Cookies`** 胶囊实时联动当前生效来源（内置同步条数 / Chrome / Firefox / 自定义 `cookies.txt`）；支持动态画质与纯音频单选、原始流列表及播放列表批量下载。
 
 ## 下载与安装（普通用户）
 
-1. 前往本仓库 [Releases](https://github.com/destinyconin/waligai-tiktokdown/releases) 下载最新版 `TikTokDown-Setup-v1.2.0.exe`。
+1. 前往本仓库 [Releases](https://github.com/destinyconin/waligai-tiktokdown/releases) 下载最新版 `TikTokDown-Setup-v1.2.1.exe`。
 2. 双击安装程序，点击「一键安装到桌面」（无需管理员权限）。
 3. 双击桌面 **`TikTok Down`** 图标即可使用。
 
@@ -55,7 +55,7 @@ pip install -r requirements.txt
 # 直接运行
 python main.py
 
-# 打包 TikTokDown.exe 与 TikTokDown-Setup-v1.2.0.exe 并安装到桌面
+# 打包 TikTokDown.exe 与 TikTokDown-Setup-v1.2.1.exe 并安装到桌面
 python build_exe.py --install
 ```
 

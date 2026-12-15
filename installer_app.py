@@ -12,7 +12,7 @@ from pathlib import Path
 
 APP_NAME = "TikTokDown"
 DISPLAY_NAME = "TikTok Down"
-APP_VERSION = "1.2.0"
+APP_VERSION = "1.2.1"
 PUBLISHER = "TikTok Down"
 
 
