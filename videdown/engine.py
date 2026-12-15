@@ -3,10 +3,13 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import json
 import optparse
 import os
 import re
 import shutil
+import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -20,12 +23,15 @@ import yt_dlp
 from yt_dlp.utils import DownloadCancelled
 
 from .douyin_patch import install_douyin_patch, resolve_douyin_url
+from .hardware import detect_hardware
 from .options import (
+    AUDIO_ONLY_EXTS,
     build_download_args,
     extract_format_options,
     find_ffmpeg,
     fmt_bytes,
     fmt_duration,
+    get_video_format_preset,
     network_args,
 )
 from .phash_tool import process_media_ffmpeg
@@ -119,11 +125,259 @@ def friendly_error_hint(msg: str) -> str:
         return "未找到 FFmpeg：请在「设置 → FFmpeg 路径」指定 ffmpeg.exe，或安装 FFmpeg。"
     if "proxy" in low or "timed out" in low or "connection" in low:
         return "网络连接失败或超时：请检查网络或在「设置 → 代理地址」中配置可用代理。"
+    if "仅下载到纯音频文件" in low:
+        return "为避免误存无画面的纯音频，任务已拦截。请确认：① 已安装 FFmpeg（用于合并 YouTube 分离的音视频流）；② 顶部 Cookies 已同步登录；③ 本机已安装 Node.js 或 Deno 供 YouTube 解析视频流。"
     if "requested format is not available" in low:
         return "未能匹配到可用视频流：可能是站点要求登录态（请点击「同步 Edge Cookies」登录）或本机缺少 Node.js / Deno 运行时。"
     if "unsupported url" in low:
         return "暂不支持该链接格式，请确认复制的是完整的视频页面地址。"
     return ""
+
+
+def _no_window_flags() -> int:
+    return getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win32" else 0
+
+
+def _find_ffprobe(ffmpeg_bin: str) -> str:
+    if ffmpeg_bin:
+        p = Path(ffmpeg_bin)
+        cand = p.with_name("ffprobe.exe" if sys.platform == "win32" else "ffprobe")
+        if cand.is_file():
+            return str(cand)
+    return shutil.which("ffprobe") or ""
+
+
+def probe_media_streams(ffmpeg_bin: str, media_path: str | Path) -> dict[str, Any] | None:
+    """Return lightweight video/audio stream codec info via ffprobe, or None if unavailable."""
+    fp = _find_ffprobe(ffmpeg_bin)
+    if not fp or not os.path.isfile(str(media_path)):
+        return None
+    try:
+        r = subprocess.run(
+            [
+                fp, "-v", "error",
+                "-show_entries", "stream=codec_type,codec_name,codec_tag_string,pix_fmt,width,height",
+                "-of", "json",
+                str(media_path),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=15,
+            creationflags=_no_window_flags(),
+        )
+        if r.returncode != 0:
+            return None
+        data = json.loads(r.stdout or "{}")
+        streams = data.get("streams") or []
+    except Exception:
+        return None
+
+    v_stream = next((s for s in streams if s.get("codec_type") == "video" and s.get("codec_name") not in ("mjpeg", "png", "bmp")), None)
+    a_stream = next((s for s in streams if s.get("codec_type") == "audio"), None)
+    s_stream = next((s for s in streams if s.get("codec_type") == "subtitle"), None)
+    return {
+        "has_video": v_stream is not None,
+        "has_audio": a_stream is not None,
+        "has_subs": s_stream is not None,
+        "vcodec": str((v_stream or {}).get("codec_name") or "").lower(),
+        "codec_tag": str((v_stream or {}).get("codec_tag_string") or "").lower(),
+        "pix_fmt": str((v_stream or {}).get("pix_fmt") or "").lower(),
+        "width": int((v_stream or {}).get("width") or 0),
+        "height": int((v_stream or {}).get("height") or 0),
+        "acodec": str((a_stream or {}).get("codec_name") or "").lower(),
+    }
+
+
+def _muxer_for_ext(ext: str) -> str:
+    return {
+        "mp4": "mp4",
+        "m4v": "ipod",
+        "mov": "mov",
+        "3gp": "3gp",
+        "mkv": "matroska",
+        "webm": "webm",
+        "avi": "avi",
+    }.get(ext, ext)
+
+
+def convert_video_to_preset(
+    src_path: str | Path,
+    ffmpeg_bin: str,
+    container_id: str,
+    *,
+    use_nvenc: bool = False,
+) -> dict[str, Any]:
+    """Ensure a video file matches the target container & codec preset.
+
+    Performs a 0-second skip when already matching, lossless remux (-c copy) when codecs match,
+    or minimal FFmpeg transcode (only re-encoding the incompatible track) with yuv420p, hvc1,
+    and faststart flags for full iPhone / Android / WeChat / desktop playback compatibility.
+    """
+    src = Path(src_path)
+    preset = get_video_format_preset(container_id)
+    target_ext = preset.get("ext") or ""
+    if not target_ext or preset["id"] == "auto":
+        return {"ok": True, "path": str(src), "action": "skip"}
+    if not src.is_file():
+        return {"ok": False, "error": "源视频文件不存在"}
+    if not ffmpeg_bin:
+        return {"ok": False, "error": "未找到 FFmpeg，无法转换视频格式", "needs_ffmpeg": True}
+
+    cur_ext = src.suffix.lower().lstrip(".")
+    probe = probe_media_streams(ffmpeg_bin, src)
+    if probe is not None and not probe["has_video"]:
+        return {"ok": False, "error": "源文件不含视频轨，无法转换视频格式", "audio_only": True}
+
+    want_v = preset.get("vcodec") or "copy"
+    want_a = preset.get("acodec") or "copy"
+    compat_v = set(preset.get("compat_vcodecs") or [])
+    compat_a = set(preset.get("compat_acodecs") or [])
+    tag_v = preset.get("tag_v") or ""
+    faststart = bool(preset.get("faststart"))
+
+    if want_v == "copy":
+        v_ok = True
+    else:
+        need_8bit_420 = want_v in ("h264", "h264_3gp", "hevc")
+        pix_ok = (not need_8bit_420) or (not probe) or (not probe["pix_fmt"]) or (probe["pix_fmt"] in ("yuv420p", "yuvj420p", "nv12"))
+        v_ok = bool(
+            probe
+            and probe["vcodec"] in compat_v
+            and pix_ok
+            and (want_v != "h264_3gp" or (probe["width"] <= 720 and probe["width"] > 0))
+        )
+
+    if probe is not None and not probe["has_audio"]:
+        a_ok = True
+    elif want_a == "copy":
+        a_ok = True
+    else:
+        a_ok = bool(probe and probe["acodec"] in compat_a)
+
+    tag_ok = (tag_v != "hvc1") or (probe is not None and probe["codec_tag"] == "hvc1")
+    if cur_ext == target_ext and v_ok and a_ok and tag_ok:
+        return {"ok": True, "path": str(src), "action": "skip"}
+
+    def build_cmd(v_encoder_mode: str, out_tmp: Path) -> list[str]:
+        cmd = [ffmpeg_bin, "-y", "-hide_banner", "-loglevel", "error", "-i", str(src), "-map", "0:v:0", "-map", "0:a:0?"]
+        # Video track
+        if v_ok:
+            cmd += ["-c:v", "copy"]
+            if tag_v == "hvc1":
+                cmd += ["-tag:v", "hvc1"]
+        elif want_v == "h264":
+            vf = "scale=trunc(iw/2)*2:trunc(ih/2)*2"
+            if v_encoder_mode == "nvenc":
+                cmd += ["-vf", vf, "-c:v", "h264_nvenc", "-preset", "p4", "-cq", "22", "-pix_fmt", "yuv420p"]
+            else:
+                cmd += ["-vf", vf, "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p"]
+            if target_ext in ("mp4", "mov", "m4v"):
+                cmd += ["-profile:v", "high"]
+        elif want_v == "h264_3gp":
+            vf = "scale='min(720,trunc(iw/2)*2)':-2"
+            if v_encoder_mode == "mpeg4":
+                cmd += ["-vf", vf, "-c:v", "mpeg4", "-q:v", "5", "-pix_fmt", "yuv420p"]
+            else:
+                cmd += ["-vf", vf, "-c:v", "libx264", "-preset", "veryfast", "-crf", "25", "-profile:v", "baseline", "-level", "3.1", "-pix_fmt", "yuv420p"]
+        elif want_v == "hevc":
+            vf = "scale=trunc(iw/2)*2:trunc(ih/2)*2"
+            if v_encoder_mode == "nvenc":
+                cmd += ["-vf", vf, "-c:v", "hevc_nvenc", "-preset", "p4", "-cq", "25", "-pix_fmt", "yuv420p", "-tag:v", "hvc1"]
+            else:
+                cmd += ["-vf", vf, "-c:v", "libx265", "-preset", "veryfast", "-crf", "24", "-pix_fmt", "yuv420p", "-tag:v", "hvc1", "-x265-params", "log-level=error"]
+        elif want_v == "vp9":
+            cmd += ["-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2", "-c:v", "libvpx-vp9", "-crf", "32", "-b:v", "0", "-deadline", "good", "-cpu-used", "4", "-pix_fmt", "yuv420p"]
+        else:
+            cmd += ["-c:v", "copy"]
+
+        # Audio track
+        if probe is None or probe["has_audio"]:
+            if a_ok:
+                cmd += ["-c:a", "copy"]
+            elif want_a == "aac":
+                if target_ext == "3gp":
+                    cmd += ["-c:a", "aac", "-ar", "44100", "-ac", "2", "-b:a", "96k"]
+                else:
+                    cmd += ["-c:a", "aac", "-b:a", "192k"]
+            elif want_a == "opus":
+                cmd += ["-c:a", "libopus", "-b:a", "160k"]
+            elif want_a == "mp3":
+                cmd += ["-c:a", "libmp3lame", "-q:a", "2"]
+            else:
+                cmd += ["-c:a", "copy"]
+
+        # Preserve embedded soft subtitles when supported by target container
+        if probe and probe["has_subs"]:
+            if target_ext in ("mp4", "mov", "m4v"):
+                cmd += ["-map", "0:s?", "-c:s", "mov_text"]
+            elif target_ext == "mkv":
+                cmd += ["-map", "0:s?", "-c:s", "copy"]
+
+        if faststart and target_ext in ("mp4", "mov", "m4v"):
+            cmd += ["-movflags", "+faststart"]
+
+        cmd += ["-f", _muxer_for_ext(target_ext), str(out_tmp)]
+        return cmd
+
+    attempts: list[str] = []
+    if not v_ok and use_nvenc and want_v in ("h264", "hevc"):
+        attempts.append("nvenc")
+    attempts.append("cpu")
+    if not v_ok and want_v == "h264_3gp":
+        attempts.append("mpeg4")
+
+    tmp = src.with_name(f".ttd_conv_{os.getpid()}_{time.time_ns()}.{target_ext}")
+    last_err = ""
+    ok = False
+    for mode in attempts:
+        try:
+            r = subprocess.run(
+                build_cmd(mode, tmp),
+                capture_output=True,
+                text=True,
+                creationflags=_no_window_flags(),
+            )
+            if r.returncode == 0 and tmp.is_file() and tmp.stat().st_size > 0:
+                ok = True
+                break
+            last_err = (r.stderr or r.stdout or f"exit {r.returncode}").strip()
+        except Exception as e:
+            last_err = str(e)
+        finally:
+            if not ok and tmp.exists():
+                try:
+                    tmp.unlink()
+                except OSError:
+                    pass
+
+    if not ok:
+        return {"ok": False, "error": f"FFmpeg 格式转换失败：{last_err[:300]}"}
+
+    if cur_ext == target_ext:
+        tmp.replace(src)
+        dest = src
+    else:
+        dest = src.with_suffix(f".{target_ext}")
+        if dest.exists() and dest.resolve() != src.resolve():
+            idx = 2
+            while True:
+                cand = src.with_name(f"{src.stem} ({idx}).{target_ext}")
+                if not cand.exists():
+                    dest = cand
+                    break
+                idx += 1
+        tmp.replace(dest)
+        try:
+            src.unlink()
+        except OSError:
+            pass
+
+    return {
+        "ok": True,
+        "path": str(dest),
+        "action": "remux" if (v_ok and a_ok) else "transcode",
+        "preset_short": preset.get("short") or target_ext.upper(),
+    }
 
 
 def _parse_ytdlp_opts(args: list[str]) -> tuple[dict[str, Any], list[str]]:
@@ -257,6 +511,9 @@ class DownloadTask:
     phash_video_threshold: int = 20
     phash_audio_threshold: int = 35
     phash_summary: str = ""
+    media_kind: str = "video"  # "video" | "audio"
+    video_container: str = "mp4"
+    fmt_result_tag: str = ""
     error: str = ""
     hint: str = ""
     created_at: int = field(default_factory=lambda: int(time.time()))
@@ -492,6 +749,16 @@ class DownloadEngine:
         args = build_download_args(self.settings, selected_format, single_item=single_item)
         q_tag = (selected_format or {}).get("quality_tag") or "自动"
         f_label = (selected_format or {}).get("label") or "最佳画质"
+        media_kind = "audio" if (selected_format or {}).get("kind") == "audio" else "video"
+        video_container = (self.settings.container or "mp4").strip().lower()
+        if media_kind != "audio" and not find_ffmpeg(self.settings):
+            orig_spec = str((selected_format or {}).get("spec") or "")
+            if "+" in orig_spec:
+                self.log(
+                    "warning",
+                    "未检测到 FFmpeg，已自动切换为单流音画合一视频（避免下载出未合并的独立 .mp4/.m4a 文件）",
+                    "[提示] ",
+                )
 
         with self._lock:
             for item in items:
@@ -536,6 +803,8 @@ class DownloadEngine:
                     phash_strength=str(self.settings.phash_strength or "standard"),
                     phash_video_threshold=int(self.settings.phash_video_threshold or 20),
                     phash_audio_threshold=int(self.settings.phash_audio_threshold or 35),
+                    media_kind=media_kind,
+                    video_container=video_container,
                 )
                 self._tasks.insert(0, task)
                 created.append(task.to_public())
@@ -579,6 +848,8 @@ class DownloadEngine:
         self.log("app", f"开始下载：{task.title}", f"[#{task.id}] ")
         last_push = 0.0
         filepath = ""
+        merged_filepath = ""
+        downloaded_files: list[str] = []
 
         def push(force: bool = False) -> None:
             nonlocal last_push
@@ -622,7 +893,14 @@ class DownloadEngine:
                 task.status_text = f"下载中 ({stream_tag})" if stream_tag else "下载中"
                 push()
             elif st == "finished":
-                filepath = d.get("filename") or filepath
+                fn = d.get("filename") or ""
+                if fn:
+                    if fn not in downloaded_files:
+                        downloaded_files.append(fn)
+                    # Do not let a secondary audio-only stream (e.g. .f140.m4a) clobber an already-recorded video file
+                    fn_ext = os.path.splitext(fn)[1].lower().lstrip(".")
+                    if task.media_kind == "audio" or fn_ext not in AUDIO_ONLY_EXTS or not filepath:
+                        filepath = fn
                 total = int(d.get("total_bytes") or d.get("downloaded_bytes") or task.total_bytes or 0)
                 task.total_bytes = total
                 task.downloaded_bytes = total
@@ -636,7 +914,7 @@ class DownloadEngine:
                 push(force=True)
 
         def pp_hook(d: dict[str, Any]) -> None:
-            nonlocal filepath
+            nonlocal filepath, merged_filepath
             if task.cancel_event.is_set() or self._shutdown:
                 raise _UserCancelled()
             info = d.get("info_dict") or {}
@@ -649,6 +927,7 @@ class DownloadEngine:
             elif st == "finished":
                 fp = info.get("filepath") or info.get("_filename")
                 if fp:
+                    merged_filepath = fp
                     filepath = fp
 
         # Whenever FFmpeg transforms (mirror / pHash) or subtitle post-processing are active,
@@ -697,12 +976,32 @@ class DownloadEngine:
                 task.speed_text = task.eta_text = ""
                 self.log("error", err, f"[#{task.id}] ")
             else:
-                if filepath and os.path.exists(filepath):
+                if merged_filepath and os.path.exists(merged_filepath):
+                    task.filepath = merged_filepath
+                elif filepath and os.path.exists(filepath):
                     task.filepath = filepath
                 elif staging_dir is not None:
                     found = self._find_staged_media(staging_dir)
                     if found:
                         task.filepath = str(found)
+                else:
+                    existing = [p for p in downloaded_files if os.path.exists(p)]
+                    if existing:
+                        non_aud = [p for p in existing if os.path.splitext(p)[1].lower().lstrip(".") not in AUDIO_ONLY_EXTS]
+                        pool = non_aud if (task.media_kind != "audio" and non_aud) else existing
+                        task.filepath = max(pool, key=lambda p: os.path.getsize(p))
+
+                # Audio-only safety guard: never silently mark an audio-only (.m4a/.opus/...) file as a finished video download
+                if task.media_kind != "audio" and task.filepath and os.path.exists(task.filepath):
+                    ff_chk = find_ffmpeg(self.settings)
+                    cur_ext = Path(task.filepath).suffix.lower().lstrip(".")
+                    probe_chk = probe_media_streams(ff_chk, task.filepath) if ff_chk else None
+                    is_audio_result = (cur_ext in AUDIO_ONLY_EXTS) or (probe_chk is not None and not probe_chk["has_video"])
+                    if is_audio_result:
+                        raise RuntimeError(
+                            f"该视频仅下载到纯音频文件（{Path(task.filepath).name}），未获取到视频画面。"
+                            + (" 检测到本机未安装 FFmpeg，无法合并 YouTube 音视频分流。" if not ff_chk else " 请检查 YouTube Cookies 或是否已安装 Node.js / Deno 运行时。")
+                        )
 
                 # 1) FFmpeg Mirror & aetilius/pHash shift BEFORE ASR / subtitle burn-in so:
                 #    - subtitles remain upright (not mirrored backwards!)
@@ -716,13 +1015,17 @@ class DownloadEngine:
                 if (task.write_subs or task.translate_subs) and task.filepath and not task.cancel_event.is_set():
                     self._post_process_subtitles(task, push, trim_sec=trim_sec, speed_val=speed_val)
 
-                # 3) Move staged final file(s) out to real output_dir with descriptive, non-clobbering filename
+                # 3) Ensure final video matches chosen output format preset (MP4/MOV H.264/HEVC, 3GP, M4V, MKV, WebM, AVI)
+                if task.media_kind != "audio" and task.filepath and not task.cancel_event.is_set():
+                    self._post_process_video_format(task, push)
+
+                # 4) Move staged final file(s) out to real output_dir with descriptive, non-clobbering filename
                 if staging_dir is not None and task.filepath and os.path.exists(task.filepath):
                     self._finalize_staged_outputs(task, staging_dir)
 
                 task.state = "finished"
                 task.percent = 100.0
-                tags = [x for x in (task.phash_summary, task.sub_result_tag) if x]
+                tags = [x for x in (task.fmt_result_tag, task.phash_summary, task.sub_result_tag) if x]
                 task.status_text = " · ".join(["已完成", *tags]) if tags else "已完成"
                 task.speed_text = task.eta_text = ""
                 if task.filepath and os.path.exists(task.filepath):
@@ -918,6 +1221,44 @@ class DownloadEngine:
         task.phash_summary = " · ".join(parts)
         return float(res.get("trim_start") or 0.0), float(res.get("speed") or 1.0)
 
+    def _post_process_video_format(
+        self,
+        task: DownloadTask,
+        push: Callable[[bool], None],
+    ) -> None:
+        preset = get_video_format_preset(task.video_container)
+        if preset["id"] == "auto" or not preset.get("ext"):
+            return
+        ff = find_ffmpeg(self.settings)
+        if not ff:
+            cur_ext = Path(task.filepath).suffix.lower().lstrip(".")
+            if cur_ext != preset["ext"]:
+                self.log("warning", f"未找到 FFmpeg，无法将视频转为 {preset['short']}，已保留 .{cur_ext}", f"[#{task.id}] ")
+                task.fmt_result_tag = "需FFmpeg转格式"
+            return
+
+        task.state = "postprocessing"
+        task.status_text = f"正在封装/转换为 {preset['short']}..."
+        push(True)
+        try:
+            hw = detect_hardware(self.settings.ai_compute_device)
+            use_nvenc = bool(hw.get("use_cuda"))
+        except Exception:
+            use_nvenc = False
+
+        res = convert_video_to_preset(task.filepath, ff, preset["id"], use_nvenc=use_nvenc)
+        if not res.get("ok"):
+            self.log("warning", f"视频格式转换未完成（已保留原文件）：{res.get('error')}", f"[#{task.id}] ")
+            return
+        task.filepath = res["path"]
+        act = res.get("action")
+        if act == "remux":
+            task.fmt_result_tag = f"{preset['short']} (无损封装)"
+            self.log("app", f"已无损转封装为 {preset['short']}：{Path(task.filepath).name}", f"[#{task.id}] ")
+        elif act == "transcode":
+            task.fmt_result_tag = f"{preset['short']}"
+            self.log("app", f"已转码为 {preset['short']}：{Path(task.filepath).name}", f"[#{task.id}] ")
+
     def _post_process_subtitles(
         self,
         task: DownloadTask,
@@ -1025,7 +1366,7 @@ class DownloadEngine:
                 self.log("warning", f"字幕翻译失败，将继续使用识别出的原字幕：{res.get('error')}", f"[#{task.id}] ")
 
         task.subtitle_path = str(final_srt)
-        is_video = vp.suffix.lower() in (".mp4", ".mkv", ".mov", ".m4v", ".webm")
+        is_video = vp.suffix.lower() in (".mp4", ".mkv", ".mov", ".m4v", ".webm", ".avi", ".3gp")
 
         if is_video and ff and task.sub_embed_mode == "hard":
             task.state = "postprocessing"

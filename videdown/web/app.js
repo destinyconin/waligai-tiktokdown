@@ -5,7 +5,7 @@
   const URL_RE = /https?:\/\/[^\s<>"'）】》\]]+/gi;
 
   const state = {
-    env: { ytdlp_version: "", ffmpeg_ok: true, ffmpeg_path: "", version: "1.2.1" },
+    env: { ytdlp_version: "", ffmpeg_ok: true, ffmpeg_path: "", version: "1.2.2" },
     settings: {},
     hardware: null,
     runtimeSummary: null,
@@ -20,6 +20,7 @@
     updateInfo: null,
     updateReady: false,
     defaultFormats: { video: [], audio: [] },
+    videoFormats: [],
     formats: { video: [], audio: [] },
     rawFormats: [],
     selectedFormat: null,
@@ -161,6 +162,61 @@
     }
   }
 
+  function getVideoFormatPreset(id) {
+    const key = String(id || "mp4").toLowerCase();
+    return (
+      (state.videoFormats || []).find((p) => p.id === key) ||
+      (state.videoFormats && state.videoFormats[0]) ||
+      { id: "mp4", label: "MP4 · H.264（安卓 / iPhone 通用兼容）", short: "MP4 · H.264", badge: "MP4", ext: "mp4" }
+    );
+  }
+
+  function populateGroupedVideoFormatSelect(sel, useShort) {
+    if (!sel) return;
+    const list = state.videoFormats && state.videoFormats.length ? state.videoFormats : [getVideoFormatPreset("mp4")];
+    const groups = new Map();
+    list.forEach((p) => {
+      const g = p.group || "视频格式";
+      if (!groups.has(g)) groups.set(g, []);
+      groups.get(g).push(p);
+    });
+    sel.innerHTML = [...groups.entries()]
+      .map(([g, items]) => {
+        const opts = items
+          .map((p) => `<option value="${esc(p.id)}" title="${esc(p.label)}">${esc(useShort ? p.short : p.label)}</option>`)
+          .join("");
+        return `<optgroup label="${esc(g)}">${opts}</optgroup>`;
+      })
+      .join("");
+  }
+
+  function syncVideoContainerSelects(containerId) {
+    const val = containerId || state.settings.container || "mp4";
+    const qSel = $("quick-video-container");
+    const sSel = $("set-container");
+    if (qSel && !qSel.options.length) populateGroupedVideoFormatSelect(qSel, true);
+    if (sSel && !sSel.options.length) populateGroupedVideoFormatSelect(sSel, false);
+    if (qSel && [...qSel.options].some((o) => o.value === val)) qSel.value = val;
+    if (sSel && [...sSel.options].some((o) => o.value === val)) sSel.value = val;
+  }
+
+  function refreshVideoCardsContainerBadge(containerId) {
+    const preset = getVideoFormatPreset(containerId);
+    const badge = preset.badge || "AUTO";
+    (state.formats.video || []).forEach((item) => {
+      if (item && typeof item.meta === "string" && item.meta.includes(" / ")) {
+        const parts = item.meta.split(" / ");
+        parts[0] = badge;
+        item.meta = parts.join(" / ");
+      } else if (item && typeof item.meta === "string" && item.meta.includes(" · ")) {
+        const parts = item.meta.split(" · ");
+        parts[0] = badge;
+        item.meta = parts.join(" · ");
+      }
+    });
+    renderFormats();
+  }
+
   function syncQuickSubBar() {
     const s = state.settings;
     const wCb = $("quick-write-subs");
@@ -203,6 +259,7 @@
           ? "下载时自动左右镜像"
           : "DCT + Bark 闭环校验";
     }
+    syncVideoContainerSelects(s.container || "mp4");
   }
 
   function updateDiskUi(disk) {
@@ -868,7 +925,8 @@
           thumb_data: state.parsed.thumb_data || "",
           thumb_path: state.parsed.thumb_path || "",
         }));
-      const r = await api().start_download({ items, format: fmt, single_item: true });
+      const container = state.settings.container || "mp4";
+      const r = await api().start_download({ items, format: fmt, single_item: true, container });
       if (r.ok) {
         switchQueueTab("queue");
         toast(`已将 ${r.count} 个视频加入下载队列`);
@@ -893,7 +951,7 @@
           thumb_path: state.parsed.thumb_path || "",
           size_text: (fmt && fmt.meta) || state.parsed.size_text || "",
         };
-        const r = await api().start_download({ items: [item], format: fmt, single_item: false });
+        const r = await api().start_download({ items: [item], format: fmt, single_item: false, container: state.settings.container || "mp4" });
         if (r.ok) {
           switchQueueTab("queue");
           toast("已加入下载队列");
@@ -910,7 +968,7 @@
       return;
     }
     const items = urls.map((u) => ({ url: u, title: u }));
-    const r = await api().start_download({ items, format: fmt, single_item: false });
+    const r = await api().start_download({ items, format: fmt, single_item: false, container: state.settings.container || "mp4" });
     if (r.ok) {
       switchQueueTab("queue");
       toast(r.count > 1 ? `已批量加入 ${r.count} 个任务` : "已加入下载队列");
@@ -1116,6 +1174,7 @@
       syncQuickSubBar();
       renderEdgeCookies();
       if (!state.parsed) resetToDefaultFormats();
+      else refreshVideoCardsContainerBadge(state.settings.container);
       setIdleFooter();
       $("settings-modal").hidden = true;
       toast("设置已保存");
@@ -2074,6 +2133,32 @@
       }
     });
 
+    // Quick Video Output Format Selector (next to "视频格式" column heading)
+    const quickFmtSel = $("quick-video-container");
+    if (quickFmtSel) {
+      quickFmtSel.addEventListener("change", async (e) => {
+        const val = e.target.value || "mp4";
+        state.settings.container = val;
+        syncVideoContainerSelects(val);
+        if (api()) {
+          const r = await api().save_settings({ container: val });
+          if (r && r.ok) {
+            state.settings = r.settings;
+            state.defaultFormats = r.default_formats;
+          }
+        }
+        if (!state.parsed) resetToDefaultFormats();
+        else refreshVideoCardsContainerBadge(val);
+        // If user had an audio format selected while actively picking a video container, switch back to first video format
+        if (state.selectedFormat && state.selectedFormat.kind === "audio" && state.formats.video && state.formats.video.length) {
+          state.selectedFormat = state.formats.video[0];
+          renderFormats();
+        }
+        const preset = getVideoFormatPreset(val);
+        toast(`视频输出格式已切换为 ${preset.short || preset.badge}`);
+      });
+    }
+
     // Quick Subtitle & Translation Strip
     async function saveQuickSubs(patch) {
       if (!api()) return;
@@ -2384,7 +2469,10 @@
         state.settings = r.settings;
         state.defaultFormats = r.default_formats;
         updateDiskUi(r.disk);
+        syncQuickSubBar();
         renderEdgeCookies();
+        if (!state.parsed) resetToDefaultFormats();
+        else refreshVideoCardsContainerBadge(state.settings.container);
         openSettings("general");
         toast("已恢复默认设置");
       }
@@ -2544,6 +2632,9 @@
     };
     state.settings = data.settings || {};
     state.templates = data.templates || [];
+    state.videoFormats = data.video_formats || [];
+    populateGroupedVideoFormatSelect($("quick-video-container"), true);
+    populateGroupedVideoFormatSelect($("set-container"), false);
     state.translateTargets = data.translate_targets || [];
     state.subtitleFonts = data.subtitle_fonts || [];
     state.defaultFormats = data.default_formats || { video: [], audio: [] };

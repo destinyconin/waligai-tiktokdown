@@ -984,10 +984,34 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
   gap: 6px;
 }
 
+.format-col-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 24px;
+}
+
 .format-col-title {
   font-size: 11.5px;
   font-weight: 600;
   color: var(--ink-3);
+  white-space: nowrap;
+}
+
+.mini-select.fmt-container-sel {
+  height: 24px;
+  font-size: 11px;
+  max-width: 230px;
+  width: auto;
+  padding: 0 22px 0 9px;
+}
+
+.fmt-col-hint {
+  font-size: 10.5px;
+  color: var(--ink-4);
+  white-space: nowrap;
+}
   padding-left: 4px;
 }
 

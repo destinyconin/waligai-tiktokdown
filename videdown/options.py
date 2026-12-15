@@ -13,7 +13,180 @@ from .edge_cookies import edge_cookies_path
 from .storage import Settings
 
 BROWSERS = ["", "chrome", "edge", "firefox", "brave", "opera", "vivaldi", "chromium"]
-CONTAINERS = ["mp4", "mkv", "webm", "auto"]
+
+AUDIO_ONLY_EXTS = {"m4a", "mp3", "opus", "ogg", "oga", "aac", "flac", "wav", "weba", "wma", "ma4"}
+
+# Single source of truth for video output container + codec presets (including mainstream phone camera formats).
+VIDEO_FORMAT_PRESETS: list[dict[str, Any]] = [
+    {
+        "id": "mp4",
+        "group": "手机主流拍摄格式（推荐）",
+        "label": "MP4 · H.264（安卓 / iPhone 通用兼容）",
+        "short": "MP4 · H.264 (手机通用)",
+        "badge": "MP4",
+        "ext": "mp4",
+        "merge_ext": "mp4",
+        "vcodec": "h264",
+        "acodec": "aac",
+        "compat_vcodecs": ["h264"],
+        "compat_acodecs": ["aac"],
+        "tag_v": "avc1",
+        "faststart": True,
+        "sort_hint": "vcodec:h264,acodec:m4a",
+    },
+    {
+        "id": "mp4_hevc",
+        "group": "手机主流拍摄格式（推荐）",
+        "label": "MP4 · HEVC / H.265（安卓 / 手机高效率）",
+        "short": "MP4 · HEVC (高效率)",
+        "badge": "MP4 HEVC",
+        "ext": "mp4",
+        "merge_ext": "mp4",
+        "vcodec": "hevc",
+        "acodec": "aac",
+        "compat_vcodecs": ["hevc", "h265"],
+        "compat_acodecs": ["aac"],
+        "tag_v": "hvc1",
+        "faststart": True,
+        "sort_hint": "vcodec:h265,acodec:m4a",
+    },
+    {
+        "id": "mov",
+        "group": "手机主流拍摄格式（推荐）",
+        "label": "MOV · H.264（iPhone 相机「兼容性最佳」）",
+        "short": "MOV · H.264 (iPhone)",
+        "badge": "MOV",
+        "ext": "mov",
+        "merge_ext": "mov",
+        "vcodec": "h264",
+        "acodec": "aac",
+        "compat_vcodecs": ["h264"],
+        "compat_acodecs": ["aac"],
+        "tag_v": "",
+        "faststart": True,
+        "sort_hint": "vcodec:h264,acodec:m4a",
+    },
+    {
+        "id": "mov_hevc",
+        "group": "手机主流拍摄格式（推荐）",
+        "label": "MOV · HEVC / H.265（iPhone 相机「高效率」原生）",
+        "short": "MOV · HEVC (iPhone)",
+        "badge": "MOV HEVC",
+        "ext": "mov",
+        "merge_ext": "mov",
+        "vcodec": "hevc",
+        "acodec": "aac",
+        "compat_vcodecs": ["hevc", "h265"],
+        "compat_acodecs": ["aac"],
+        "tag_v": "hvc1",
+        "faststart": True,
+        "sort_hint": "vcodec:h265,acodec:m4a",
+    },
+    {
+        "id": "3gp",
+        "group": "手机主流拍摄格式（推荐）",
+        "label": "3GP · 手机轻量（老旧机型 / 小体积）",
+        "short": "3GP · 手机轻量",
+        "badge": "3GP",
+        "ext": "3gp",
+        "merge_ext": "mp4",
+        "vcodec": "h264_3gp",
+        "acodec": "aac",
+        "compat_vcodecs": ["h264", "mpeg4"],
+        "compat_acodecs": ["aac"],
+        "tag_v": "",
+        "faststart": False,
+        "sort_hint": "vcodec:h264,acodec:m4a",
+    },
+    {
+        "id": "m4v",
+        "group": "原画 / 电脑 / 剪辑格式",
+        "label": "M4V · Apple 通用（Mac / iPad）",
+        "short": "M4V · Apple 通用",
+        "badge": "M4V",
+        "ext": "m4v",
+        "merge_ext": "mp4",
+        "vcodec": "h264",
+        "acodec": "aac",
+        "compat_vcodecs": ["h264"],
+        "compat_acodecs": ["aac"],
+        "tag_v": "",
+        "faststart": True,
+        "sort_hint": "vcodec:h264,acodec:m4a",
+    },
+    {
+        "id": "mkv",
+        "group": "原画 / 电脑 / 剪辑格式",
+        "label": "MKV · 无损多轨封装（保留原画）",
+        "short": "MKV · 无损封装",
+        "badge": "MKV",
+        "ext": "mkv",
+        "merge_ext": "mkv",
+        "vcodec": "copy",
+        "acodec": "copy",
+        "compat_vcodecs": [],
+        "compat_acodecs": [],
+        "tag_v": "",
+        "faststart": False,
+        "sort_hint": "",
+    },
+    {
+        "id": "webm",
+        "group": "原画 / 电脑 / 剪辑格式",
+        "label": "WebM · 网页原画（VP9 / Opus）",
+        "short": "WebM · 网页原画",
+        "badge": "WEBM",
+        "ext": "webm",
+        "merge_ext": "webm",
+        "vcodec": "vp9",
+        "acodec": "opus",
+        "compat_vcodecs": ["vp9", "vp8", "av1"],
+        "compat_acodecs": ["opus", "vorbis"],
+        "tag_v": "",
+        "faststart": False,
+        "sort_hint": "ext:webm,vcodec:vp9,acodec:opus",
+    },
+    {
+        "id": "avi",
+        "group": "原画 / 电脑 / 剪辑格式",
+        "label": "AVI · 传统播放器通用",
+        "short": "AVI · 传统通用",
+        "badge": "AVI",
+        "ext": "avi",
+        "merge_ext": "mkv",
+        "vcodec": "h264",
+        "acodec": "mp3",
+        "compat_vcodecs": ["h264", "mpeg4"],
+        "compat_acodecs": ["mp3", "aac", "ac3"],
+        "tag_v": "",
+        "faststart": False,
+        "sort_hint": "vcodec:h264",
+    },
+    {
+        "id": "auto",
+        "group": "原画 / 电脑 / 剪辑格式",
+        "label": "自动保持原封装（极速不转码）",
+        "short": "自动保持原封装",
+        "badge": "AUTO",
+        "ext": "",
+        "merge_ext": "",
+        "vcodec": "copy",
+        "acodec": "copy",
+        "compat_vcodecs": [],
+        "compat_acodecs": [],
+        "tag_v": "",
+        "faststart": False,
+        "sort_hint": "",
+    },
+]
+
+VIDEO_FORMAT_BY_ID: dict[str, dict[str, Any]] = {p["id"]: p for p in VIDEO_FORMAT_PRESETS}
+CONTAINERS = [p["id"] for p in VIDEO_FORMAT_PRESETS]
+
+
+def get_video_format_preset(container: str | None) -> dict[str, Any]:
+    key = (container or "mp4").strip().lower()
+    return VIDEO_FORMAT_BY_ID.get(key, VIDEO_FORMAT_BY_ID["mp4"])
 TEMPLATES = [
     "%(title)s [%(id)s].%(ext)s",
     "%(title)s.%(ext)s",
@@ -109,7 +282,8 @@ def js_runtime_args() -> list[str]:
 
 
 def default_format_options(container: str = "mp4") -> dict[str, list[dict[str, Any]]]:
-    ext = container.upper() if container in ("mp4", "mkv", "webm") else "AUTO"
+    preset = get_video_format_preset(container)
+    ext = preset["badge"] or "AUTO"
     return {
         "video": [
             {
@@ -118,7 +292,7 @@ def default_format_options(container: str = "mp4") -> dict[str, list[dict[str, A
                 "label": "原画最佳",
                 "badge": "MAX",
                 "meta": f"{ext} · 自动最高清晰度",
-                "spec": "bv*+ba/b",
+                "spec": "bv*+ba/b[vcodec!=none]",
                 "sort": "",
                 "extra": [],
                 "quality_tag": "原画",
@@ -129,7 +303,7 @@ def default_format_options(container: str = "mp4") -> dict[str, list[dict[str, A
                 "label": "4K 超高清",
                 "badge": "2160P",
                 "meta": f"{ext} · 最高 2160P",
-                "spec": "bv*+ba/b",
+                "spec": "bv*+ba/b[vcodec!=none]",
                 "sort": "res:2160",
                 "extra": [],
                 "quality_tag": "4K",
@@ -140,7 +314,7 @@ def default_format_options(container: str = "mp4") -> dict[str, list[dict[str, A
                 "label": "1080P 高清",
                 "badge": "FHD",
                 "meta": f"{ext} · 均衡画质与体积",
-                "spec": "bv*+ba/b",
+                "spec": "bv*+ba/b[vcodec!=none]",
                 "sort": "res:1080",
                 "extra": [],
                 "quality_tag": "1080P",
@@ -151,7 +325,7 @@ def default_format_options(container: str = "mp4") -> dict[str, list[dict[str, A
                 "label": "720P 标清",
                 "badge": "HD",
                 "meta": f"{ext} · 流畅轻体积",
-                "spec": "bv*+ba/b",
+                "spec": "bv*+ba/b[vcodec!=none]",
                 "sort": "res:720",
                 "extra": [],
                 "quality_tag": "720P",
@@ -240,13 +414,30 @@ def extract_format_options(
     """Build clean curated Video/Audio cards AND a full raw format table from yt-dlp info."""
     duration = info.get("duration")
     raw_list = info.get("formats") or []
+    preset = get_video_format_preset(container)
     if not raw_list:
         # Single-format generic media (like direct MP4)
-        ext = (info.get("ext") or "mp4").upper()
+        raw_ext = (info.get("ext") or "mp4").lower()
         sz = _estimate_size(info, duration)
         height = int(info.get("height") or 0)
-        label, tag = _tier_label(height)
+        width = int(info.get("width") or 0)
         defaults = default_format_options(container)
+        if raw_ext in AUDIO_ONLY_EXTS and not height and not width:
+            audio_opt = {
+                "id": f"fmt:{info.get('format_id', 'best')}",
+                "kind": "audio",
+                "label": f"原始音频 ({raw_ext.upper()})",
+                "badge": raw_ext.upper(),
+                "meta": f"{raw_ext.upper()}" + (f" / {fmt_bytes(sz)}" if sz else ""),
+                "size_bytes": sz,
+                "spec": str(info.get("format_id") or "ba/b"),
+                "sort": "",
+                "extra": [],
+                "quality_tag": raw_ext.upper(),
+            }
+            return {"video": [], "audio": [audio_opt]}, []
+        ext = preset["badge"] if preset["ext"] else raw_ext.upper()
+        label, tag = _tier_label(height)
         video_opt = {
             "id": f"fmt:{info.get('format_id', 'best')}",
             "kind": "video",
@@ -254,7 +445,7 @@ def extract_format_options(
             "badge": tag if height else ext,
             "meta": f"{ext}" + (f" / {fmt_bytes(sz)}" if sz else ""),
             "size_bytes": sz,
-            "spec": str(info.get("format_id") or "bv*+ba/b"),
+            "spec": str(info.get("format_id") or "bv*+ba/b[vcodec!=none]"),
             "sort": "",
             "extra": [],
             "quality_tag": tag if height else ext,
@@ -278,8 +469,10 @@ def extract_format_options(
             continue
         sz = _estimate_size(f, duration)
         height = int(f.get("height") or 0)
+        width = int(f.get("width") or 0)
         fps = f.get("fps")
-        kind = "audio" if vc == "none" else ("video" if ac == "none" else "both")
+        is_audio_only = (vc == "none") or (ext.lower() in AUDIO_ONLY_EXTS and not height and not width)
+        kind = "audio" if is_audio_only else ("video" if ac == "none" else "both")
         raw_clean.append({
             "format_id": fid,
             "ext": ext,
@@ -328,7 +521,8 @@ def extract_format_options(
             b = h
         buckets.setdefault(b, []).append((f, sz, kind))
 
-    out_ext = container.upper() if container in ("mp4", "mkv", "webm") else ""
+    out_ext = preset["badge"] if preset["ext"] else ""
+    want_vcodec = preset["vcodec"]
     video_cards: list[dict[str, Any]] = []
     for b in sorted(buckets.keys(), reverse=True):
         cands = buckets[b]
@@ -336,20 +530,29 @@ def extract_format_options(
             vf, vsz, vkind = item
             vc = str(vf.get("vcodec") or "").lower()
             is_h264 = 1 if ("avc" in vc or "h264" in vc) else 0
-            compat_boost = is_h264 * 1000 if prefer_compat else 0
+            is_hevc = 1 if ("hvc" in vc or "hev" in vc or "h265" in vc) else 0
+            is_vp9 = 1 if ("vp9" in vc or "vp09" in vc) else 0
+            if want_vcodec in ("h264", "h264_3gp"):
+                codec_boost = is_h264 * (1000 if prefer_compat else 200)
+            elif want_vcodec == "hevc":
+                codec_boost = is_hevc * 1000 + is_h264 * 200
+            elif want_vcodec == "vp9":
+                codec_boost = is_vp9 * 1000
+            else:
+                codec_boost = is_h264 * (1000 if prefer_compat else 0)
             fps_v = float(vf.get("fps") or 0)
             tbr_v = float(vf.get("tbr") or vf.get("vbr") or 0)
-            return (compat_boost + (100 if fps_v >= 50 else 0), tbr_v, vsz)
+            return (codec_boost + (100 if fps_v >= 50 else 0), tbr_v, vsz)
 
         vf, vsz, vkind = max(cands, key=vid_score)
         fid = str(vf["format_id"])
         total_sz = vsz + (best_audio_sz if vkind == "video" and best_audio else 0)
         if vkind == "video" and best_audio:
-            spec = f"{fid}+{best_audio['format_id']}/{fid}+ba/b"
+            spec = f"{fid}+{best_audio['format_id']}/{fid}+ba/b[vcodec!=none]"
             disp_ext = out_ext or (vf.get("ext") or "mp4").upper()
         else:
             spec = fid
-            disp_ext = (vf.get("ext") or out_ext or "mp4").upper()
+            disp_ext = out_ext or (vf.get("ext") or "mp4").upper()
 
         h_real = int(vf.get("height") or b)
         label, tag = _tier_label(h_real)
@@ -483,9 +686,22 @@ def build_download_args(
     a = network_args(s)
     a += ["-P", s.output_dir or ".", "-o", s.filename_template or "%(title)s [%(id)s].%(ext)s"]
 
+    has_ff = bool(find_ffmpeg(s))
+    preset = get_video_format_preset(s.container)
     fmt = selected_format or default_format_options(s.container)["video"][0]
     kind = fmt.get("kind", "video")
-    spec = (fmt.get("spec") or "bv*+ba/b").strip()
+    spec = (fmt.get("spec") or ("ba/b" if kind == "audio" else "bv*+ba/b[vcodec!=none]")).strip()
+
+    # Without FFmpeg, yt-dlp cannot merge separate video+audio streams (like YouTube 137+140),
+    # which would otherwise save loose unmerged .f137.mp4 + .f140.m4a files.
+    # Fall back cleanly to the best muxed (video+audio combined) stream when FFmpeg is absent.
+    if kind != "audio" and not has_ff and "+" in spec:
+        spec = "b[vcodec!=none][acodec!=none][ext=mp4]/b[vcodec!=none][acodec!=none]/b[vcodec!=none]"
+
+    # Never let a video download silently match an audio-only stream (e.g. YouTube 140 m4a)
+    if kind != "audio" and spec.endswith("/b"):
+        spec = spec[:-2] + "/b[vcodec!=none]"
+
     a += ["-f", spec]
 
     sort: list[str] = []
@@ -495,16 +711,25 @@ def build_download_args(
     a += extra
 
     if kind != "audio":
-        if s.prefer_compat and not spec.replace("+", "").isdigit():
-            sort += ["vcodec:h264", "acodec:m4a"]
-            if not fmt.get("sort"):
-                sort.insert(0, "res")
-        if s.container in ("mp4", "mkv", "webm"):
-            a += ["--merge-output-format", s.container]
+        if not spec.replace("+", "").isdigit():
+            if preset.get("sort_hint"):
+                for part in str(preset["sort_hint"]).split(","):
+                    if part and part not in sort:
+                        sort.append(part)
+                if not fmt.get("sort") and "res" not in sort:
+                    sort.insert(0, "res")
+            elif s.prefer_compat:
+                sort += ["vcodec:h264", "acodec:m4a"]
+                if not fmt.get("sort"):
+                    sort.insert(0, "res")
+        merge_ext = preset.get("merge_ext") or ""
+        # Keep intermediate merges as mp4 when downstream mirror/pHash/subs will run before final mov/m4v/3gp output
+        if merge_ext in ("mov",) and (s.video_mirror or s.phash_shift or s.write_subs or s.translate_subs):
+            merge_ext = "mp4"
+        if merge_ext in ("mp4", "mkv", "mov", "webm", "avi", "flv") and has_ff:
+            a += ["--merge-output-format", merge_ext]
     if sort:
         a += ["-S", ",".join(sort)]
-
-    has_ff = bool(find_ffmpeg(s))
 
     # Subtitles: download platform SRT if available; AI ASR fallback, translation & hard/soft embedding run in post-processing
     need_subs = s.write_subs or s.translate_subs

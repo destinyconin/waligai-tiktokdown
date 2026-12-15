@@ -20,7 +20,7 @@
         </div>
         <div class="brand-text">
           <span class="brand-name">TIKTOK DOWN</span>
-          <div class="twin-badge" title="TikTok Down v1.2.1">
+          <div class="twin-badge" title="TikTok Down v1.2.2">
             <span>TT</span><span>DL</span>
           </div>
         </div>
@@ -1293,11 +1293,17 @@
           <!-- Two-Column Format Selector -->
           <div class="format-columns">
             <div class="format-col">
-              <div class="format-col-title">视频格式</div>
+              <div class="format-col-head">
+                <div class="format-col-title">视频格式</div>
+                <select class="mini-select fmt-container-sel" id="quick-video-container" title="选择下载后保存的视频封装与编码格式（含 iPhone / 安卓手机主流拍摄格式）"></select>
+              </div>
               <div class="format-list" id="video-formats"></div>
             </div>
             <div class="format-col">
-              <div class="format-col-title">纯音频格式</div>
+              <div class="format-col-head">
+                <div class="format-col-title">纯音频格式</div>
+                <span class="fmt-col-hint">仅音轨</span>
+              </div>
               <div class="format-list" id="audio-formats"></div>
             </div>
           </div>
@@ -1546,12 +1552,9 @@
           </div>
           <div class="field-grid-2">
             <div class="field-row">
-              <label>视频封装格式</label>
+              <label>视频输出格式（含手机主流拍摄格式）</label>
               <select class="neu-select" id="set-container">
-                <option value="mp4">MP4（推荐，兼容性最佳）</option>
-                <option value="mkv">MKV（支持多音轨/字幕封装）</option>
-                <option value="webm">WebM</option>
-                <option value="auto">自动保持原封装</option>
+                <option value="mp4">MP4 · H.264（安卓 / iPhone 通用兼容）</option>
               </select>
             </div>
             <div class="field-row">

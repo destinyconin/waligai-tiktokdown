@@ -44,6 +44,7 @@ from .options import (
     BROWSERS,
     CONTAINERS,
     TEMPLATES,
+    VIDEO_FORMAT_PRESETS,
     build_download_args,
     command_preview,
     default_format_options,
@@ -234,6 +235,7 @@ class AppBridge:
             "settings": self.settings.to_dict(),
             "browsers": BROWSERS,
             "containers": CONTAINERS,
+            "video_formats": VIDEO_FORMAT_PRESETS,
             "templates": TEMPLATES,
             "default_formats": default_format_options(self.settings.container),
             "disk": disk_space_info(self.settings.output_dir),
@@ -732,6 +734,10 @@ class AppBridge:
         items = payload.get("items") or []
         selected_format = payload.get("format")
         single_item = bool(payload.get("single_item", False))
+        req_container = str(payload.get("container") or "").strip().lower()
+        if req_container and req_container in CONTAINERS and req_container != self.settings.container:
+            self.settings.container = req_container
+            self.settings.save()
         if not items:
             raw_text = str(payload.get("raw_text") or "")
             urls = extract_urls(raw_text)

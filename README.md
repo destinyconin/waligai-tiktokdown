@@ -2,7 +2,7 @@
 
 基于 [yt-dlp](https://github.com/yt-dlp/yt-dlp) 封装的全平台视频与音频桌面客户端（Windows · Python + Edge WebView2），采用极简浅灰新拟态（Soft UI / Neumorphism）视觉风格，**下载安装包一键安装到桌面，双击直接使用，全程无需命令行**。
 
-## 核心特性（v1.2.1）
+## 核心特性（v1.2.2）
 
 - **通用「数字人」创作工作台**（位于顶部导航栏首位，在「字幕编辑」之前）：
   - **五大顶流开源数字人全版本自由选择 + 自动弹窗一键部署**：
@@ -25,7 +25,7 @@
     - 集成 **[bilibili/GPT-SoVITS](https://github.com/bilibili/GPT-SoVITS)**（`V5 Turbo` / `V5 Dev` / `V4` / `V3` / `V2 Pro Plus` / `V2 Pro` / `V2` 全版本）、**[index-tts/index-tts](https://github.com/index-tts/index-tts)**（`2.5` / `2.0` / `1.5` / `1.0` 全版本，支持情感解耦与时长控制）、**[QwenLM/Qwen3-TTS](https://github.com/QwenLM/Qwen3-TTS)**（`0.6B/1.7B Base` 3秒克隆、`0.6B/1.7B CustomVoice` 内置主播+情感指令、`1.7B VoiceDesign` 文字自由捏声线），以及内置 **ZipVoice（INT8 / FP32 / 原版全量）**、**Pocket TTS** 与外部 API 连接器；
     - **零门槛一键部署弹窗**：选择任意尚未部署的语音模型或 Whisper 模型（`tiny / base / small / medium / large-v3-turbo / large-v3`）时，自动弹出部署窗口，显示硬件适配方案与实时下载/环境配置进度条（自动引导便携式 `uv` 隔离环境，**无需用户电脑安装 Python、Git 或 Conda**，自动优选国内 HF-Mirror + 清华镜像源并支持断点续传），部署至 100% 自动选中并立即可用；
     - **自动硬件算力适配（无独显 CPU & NVIDIA RTX 40 / 50 系）**：自动通过 `nvidia-smi` 检测显卡架构与驱动版本——RTX 50 系（Blackwell `sm_120`）自动安装 PyTorch **CUDA 12.8 (`cu128`)** + `bfloat16`，Whisper 自动强制 `float16` 并配置 cuBLAS 12 / cuDNN 9 避开 Blackwell INT8 崩溃；RTX 40 系（Ada `sm_89`）按驱动版本自动匹配 `cu128/cu124`；无独显电脑自动安装轻量 PyTorch CPU 版与 `int8` 推理；偏好设置新增 **「AI 算力与模型」** 统一管理面板，支持一键切换设备策略、管理与卸载模型及释放显存/内存。
-- **全平台解析下载**：支持抖音（内置官方分享页无水印 1080P/720P 解析与 `v.douyin.com` 短链/口令识别）、YouTube（内置 `yt-dlp-ejs` + Node.js 求解支持 4K/2K/1080P）、B站、小红书、Instagram、TikTok 等 1000+ 站点。
+- **全平台解析下载与全视频格式输出（含手机主流拍摄格式）**：支持抖音（内置官方分享页无水印 1080P/720P 解析与 `v.douyin.com` 短链/口令识别）、YouTube（内置 `yt-dlp-ejs` + Node.js 求解支持 4K/2K/1080P，且内置纯音频 `.m4a` 误下拦截与无 FFmpeg 单流兜底）、B站、小红书、Instagram、TikTok 等 1000+ 站点；下载页与设置页支持 10 种输出格式（**MP4 H.264 手机通用 / MP4 HEVC 高效率 / MOV H.264 iPhone 兼容 / MOV HEVC iPhone 原生 / 3GP 手机轻量 / M4V Apple / MKV 无损 / WebM / AVI / 自动原封装**），自动无损跳过/转封装并在编码不兼容时智能转码（补齐 `yuv420p`、`hvc1`、`faststart`）。
 - **Edge Cookies 自动同步中心**：复用微软官方 Edge WebView2 `CookieManager` 接口，一键打开内置 Edge 窗口登录/加载目标站点，自动抓取并持久化保存全域名 Cookies（含 `HttpOnly`），启动与每次解析前自动刷新生效。
 - **yt-dlp 内核自动检查与热更新**：启动时自动检测 PyPI 最新版 `yt-dlp` 与 `yt-dlp-ejs`，支持在打包后的 `.exe` 中自动下载校验并热更新内核，一键重启即刻生效。
 - **AI 语音识别生成字幕 + 多语种字幕翻译 + 硬字幕烧录**：
@@ -41,7 +41,7 @@
 
 ## 下载与安装（普通用户）
 
-1. 前往本仓库 [Releases](https://github.com/destinyconin/waligai-tiktokdown/releases) 下载最新版 `TikTokDown-Setup-v1.2.1.exe`。
+1. 前往本仓库 [Releases](https://github.com/destinyconin/waligai-tiktokdown/releases) 下载最新版 `TikTokDown-Setup-v1.2.2.exe`。
 2. 双击安装程序，点击「一键安装到桌面」（无需管理员权限）。
 3. 双击桌面 **`TikTok Down`** 图标即可使用。
 
@@ -55,7 +55,7 @@ pip install -r requirements.txt
 # 直接运行
 python main.py
 
-# 打包 TikTokDown.exe 与 TikTokDown-Setup-v1.2.1.exe 并安装到桌面
+# 打包 TikTokDown.exe 与 TikTokDown-Setup-v1.2.2.exe 并安装到桌面
 python build_exe.py --install
 ```
 
