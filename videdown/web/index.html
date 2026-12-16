@@ -20,7 +20,7 @@
         </div>
         <div class="brand-text">
           <span class="brand-name">TIKTOK DOWN</span>
-          <div class="twin-badge" title="TikTok Down v1.2.2">
+          <div class="twin-badge" title="TikTok Down v1.3.0">
             <span>TT</span><span>DL</span>
           </div>
         </div>
@@ -1237,8 +1237,12 @@
               <div class="err-head">
                 <span class="err-dot"></span>
                 <strong>解析未成功</strong>
-                <button class="text-pill-btn primary-pill" id="btn-err-sync-edge" hidden>同步 Edge Cookies 并重试</button>
-                <button class="text-pill-btn" id="btn-err-settings">设置 / 代理</button>
+                <div class="err-head-acts">
+                  <button class="text-pill-btn primary-pill" id="btn-err-sync-edge" hidden>去登录 / 同步</button>
+                  <button class="text-pill-btn primary-pill" id="btn-err-install-tools" hidden>一键安装工具</button>
+                  <button class="text-pill-btn" id="btn-err-open-cookies" hidden>Cookies 中心</button>
+                  <button class="text-pill-btn" id="btn-err-settings">设置 / 代理</button>
+                </div>
               </div>
               <p class="err-hint" id="preview-err-hint"></p>
               <p class="err-raw" id="preview-err-raw"></p>
@@ -1492,6 +1496,7 @@
           <span class="status-dot" id="footer-dot"></span>
           <span class="footer-status-text" id="footer-status-text">link</span>
           <button type="button" class="footer-update-pill" id="btn-footer-update" hidden>更新 yt-dlp</button>
+          <button type="button" class="footer-update-pill warn-pill" id="btn-footer-tools" hidden>缺少 FFmpeg · 一键安装</button>
           <span class="footer-pct" id="footer-pct" hidden>0%</span>
         </div>
         <div class="footer-track" id="footer-track" hidden>
@@ -1848,6 +1853,7 @@
                 <div class="toggle-desc" id="ai-hw-desc">自动识别无显卡 CPU 或 NVIDIA RTX 40 / 50 系显卡（CUDA 12.8 / FP16 / BF16）</div>
               </div>
               <div style="display:flex;gap:6px;flex-shrink:0;">
+                <button type="button" class="neu-btn xs-btn" id="btn-ai-open-tools" title="检测并一键安装 FFmpeg / Deno / uv 等基础运行组件">环境工具</button>
                 <button type="button" class="neu-btn xs-btn" id="btn-ai-refresh">重新检测</button>
                 <button type="button" class="neu-btn xs-btn" id="btn-ai-unload-workers" title="卸载已加载的 AI 推理进程释放显存和内存">释放显存/内存</button>
               </div>
@@ -1894,33 +1900,20 @@
         <div class="stab-pane" id="stab-network">
           <div class="toggle-item" style="margin-bottom: 4px;">
             <div>
-              <div class="toggle-title">自动同步并启用 Edge Cookies（推荐）</div>
-              <div class="toggle-desc" id="set-edge-status-desc">解析与下载前自动同步保存内置 Edge 会话 Cookies，解决抖音、B站、YouTube 验证</div>
+              <div class="toggle-title">Cookies 统一管理（含 X / YouTube / 抖音 / 多浏览器自动切换）</div>
+              <div class="toggle-desc" id="set-edge-status-desc">点击右侧进入统一管理中心：支持内置窗口一键登录、合并 Chrome/Edge/Firefox 及解析失败自动回退切换</div>
             </div>
-            <div style="display:flex;align-items:center;gap:10px;">
-              <button type="button" class="neu-btn xs-btn" id="btn-settings-edge-center">管理同步</button>
-              <input type="checkbox" class="neu-switch" id="set-auto-edge" />
+            <div style="display:flex;align-items:center;gap:8px;flex-shrink:0;">
+              <button type="button" class="cta-primary-btn xs-cta" id="btn-settings-edge-center">打开 Cookies 中心</button>
             </div>
           </div>
-          <div class="field-grid-2">
-            <div class="field-row">
-              <label>或直接读取其他浏览器 Cookies</label>
-              <select class="neu-select" id="set-cookies-browser">
-                <option value="">自动使用同步的 Edge Cookies</option>
-                <option value="firefox">Firefox</option>
-                <option value="edge">系统 Edge（需先关闭系统 Edge）</option>
-                <option value="chrome">Google Chrome</option>
-                <option value="brave">Brave</option>
-                <option value="vivaldi">Vivaldi</option>
-                <option value="opera">Opera</option>
-              </select>
+          <div class="toggle-item" style="margin-bottom: 4px;">
+            <div>
+              <div class="toggle-title">运行环境与工具（FFmpeg / Deno / uv）</div>
+              <div class="toggle-desc" id="set-tools-status-desc">正在检测 FFmpeg 与 JS 运行时状态...</div>
             </div>
-            <div class="field-row">
-              <label>或导入 cookies.txt 文件</label>
-              <div class="field-inline">
-                <input type="text" class="neu-input" id="set-cookies-file" placeholder="Netscape 格式 cookies.txt" />
-                <button class="neu-btn xs-btn" id="btn-pick-cookies">选择</button>
-              </div>
+            <div style="display:flex;align-items:center;gap:8px;flex-shrink:0;">
+              <button type="button" class="neu-btn xs-btn" id="btn-settings-open-tools">一键安装 / 检测</button>
             </div>
           </div>
           <div class="field-grid-2">
@@ -1944,9 +1937,9 @@
             </div>
           </div>
           <div class="field-row">
-            <label>FFmpeg 路径（留空自动检测）</label>
+            <label>FFmpeg 路径（留空自动检测；新电脑可点上方「一键安装 / 检测」免配置安装）</label>
             <div class="field-inline">
-              <input type="text" class="neu-input" id="set-ffmpeg" placeholder="自动查找系统 PATH 或内置 FFmpeg" />
+              <input type="text" class="neu-input" id="set-ffmpeg" placeholder="自动查找一键安装的便携版、系统 PATH 或内置 FFmpeg" />
               <button class="neu-btn xs-btn" id="btn-pick-ffmpeg">浏览</button>
             </div>
           </div>
@@ -2011,55 +2004,112 @@
     </div>
   </div>
 
-  <!-- ==================== EDGE COOKIES AUTO-SYNC MODAL ==================== -->
+  <!-- ==================== UNIFIED COOKIES CENTER MODAL ==================== -->
   <div class="modal-backdrop" id="edge-modal" hidden>
-    <div class="modal-sheet">
+    <div class="modal-sheet wide">
       <div class="modal-header">
         <div>
-          <h3>Cookies 管理与自动同步中心</h3>
-          <p class="modal-sub" id="edge-modal-sub">支持内置 Edge 内核自动同步持久化保存，或在偏好设置中选择其他浏览器 / cookies.txt</p>
+          <h3>Cookies 统一管理中心</h3>
+          <p class="modal-sub" id="edge-modal-sub">所有网站的登录态都在这里统一管理 · 支持 X / Twitter、YouTube、抖音等与多浏览器自动切换</p>
         </div>
         <button class="icon-circle-sm" id="btn-close-edge" title="关闭">
           <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M18 6L6 18M6 6l12 12"/></svg>
         </button>
       </div>
 
-      <div class="modal-body" style="display:flex;flex-direction:column;gap:14px;">
-        <div class="edge-override-banner" id="edge-override-banner" hidden>
-          <span id="edge-override-text"></span>
-          <button type="button" class="text-pill-btn" id="btn-revert-builtin-cookies">切回内置同步</button>
+      <div class="modal-body" style="display:flex;flex-direction:column;gap:12px;">
+        <!-- 3-Step Visual Guide -->
+        <div class="ck-guide-strip">
+          <span class="ck-step"><span class="ck-step-num">1</span>点下方平台打开窗口</span>
+          <span class="ck-step-arrow">→</span>
+          <span class="ck-step"><span class="ck-step-num">2</span>登录账号或刷新看到视频</span>
+          <span class="ck-step-arrow">→</span>
+          <span class="ck-step"><span class="ck-step-num">3</span>直接关闭窗口即自动保存（多平台合并共存）</span>
         </div>
 
+        <!-- Unified Active Mode & Auto-Fallback Controls -->
+        <div class="ck-mode-card">
+          <div class="ck-mode-top">
+            <div class="field-row" style="flex:1;min-width:220px;">
+              <label>首选 Cookies 来源（修改立即生效）</label>
+              <select class="neu-select" id="ck-primary-source">
+                <option value="">内置统一同步库（推荐 · 合并多平台与多浏览器）</option>
+                <option value="chrome">Google Chrome 浏览器直读</option>
+                <option value="edge">系统 Edge 浏览器直读</option>
+                <option value="firefox">Firefox 浏览器直读</option>
+                <option value="brave">Brave 浏览器直读</option>
+                <option value="vivaldi">Vivaldi 浏览器直读</option>
+                <option value="opera">Opera 浏览器直读</option>
+              </select>
+            </div>
+            <label class="ck-fallback-toggle" title="如 x.com 某条视频在 Chrome 限流/失效时，自动依次尝试内置库、Edge、Firefox 及访客模式，无需手动反复切换">
+              <input type="checkbox" class="neu-switch" id="ck-auto-fallback" checked />
+              <div>
+                <div class="ck-fb-title">失败时自动切换其他浏览器（推荐）</div>
+                <div class="ck-fb-desc">解决 X / YouTube / 抖音偶尔失效，免手动来回切换</div>
+              </div>
+            </label>
+          </div>
+          <div class="edge-override-banner" id="edge-override-banner" hidden>
+            <span id="edge-override-text"></span>
+            <button type="button" class="text-pill-btn" id="btn-revert-builtin-cookies">切回内置库</button>
+          </div>
+          <div class="ck-file-row">
+            <span class="ck-file-lbl">或指定自定义 cookies.txt 文件：</span>
+            <input type="text" class="neu-input sm-inp" id="ck-custom-file" placeholder="留空则按上方首选来源读取（Netscape 格式）" style="flex:1;" />
+            <button type="button" class="neu-btn xs-btn" id="btn-ck-pick-file">选择文件</button>
+            <button type="button" class="text-pill-btn" id="btn-ck-clear-file" hidden>清除</button>
+          </div>
+        </div>
+
+        <!-- Built-in Vault Summary -->
         <div class="edge-summary-card">
           <div class="edge-sum-left">
             <div class="edge-sum-title">
               <span class="edge-dot" id="edge-modal-dot"></span>
-              <strong id="edge-sum-headline">尚未同步 Edge Cookies</strong>
+              <strong id="edge-sum-headline">尚未同步内置 Cookies</strong>
             </div>
-            <div class="edge-sum-meta" id="edge-sum-meta">点击下方任意站点打开内置 Edge 页面（登录或等待页面加载完成），关闭窗口即自动同步保存</div>
+            <div class="edge-sum-meta" id="edge-sum-meta">内置同步库持久化保存于 edge_cookies.txt，所有平台与导入的浏览器 Cookies 会合并共存、互不覆盖</div>
           </div>
           <label style="display:flex;align-items:center;gap:8px;cursor:pointer;flex-shrink:0;">
-            <span style="font-size:12px;font-weight:600;color:var(--ink-2);">自动启用</span>
+            <span style="font-size:12px;font-weight:600;color:var(--ink-2);">启用内置库</span>
             <input type="checkbox" class="neu-switch" id="edge-modal-auto-toggle" />
           </label>
         </div>
 
         <div class="edge-alert-box" id="edge-alert-box" hidden></div>
 
+        <!-- Platform Grid (incl. X / Twitter) -->
         <div>
-          <div class="format-col-title" style="margin-bottom:8px;">一键打开内置 Edge 同步平台 Cookies（打开后自动实时同步，关闭窗口即完成）</div>
+          <div class="format-col-title" style="margin-bottom:7px;">方式一：内置窗口一键登录 / 同步（最稳定，无需关闭 Chrome / Edge）</div>
           <div class="edge-platform-grid" id="edge-platform-grid"></div>
+          <div class="ck-custom-url-row">
+            <input type="text" class="neu-input sm-inp" id="ck-custom-url" placeholder="其他网站？粘贴任意网址（如 https://x.com/i/flow/login 或 vimeo.com）..." style="flex:1;" />
+            <button type="button" class="neu-btn xs-btn" id="btn-ck-open-custom">打开窗口同步</button>
+          </div>
         </div>
 
-        <div class="edge-tools-row">
-          <button class="neu-btn sm-btn" id="btn-sync-system-edge">从本机系统 Edge 读取</button>
-          <button class="neu-btn sm-btn" id="btn-import-edge-file">导入 cookies.txt 合并</button>
-          <button class="neu-btn sm-btn" id="btn-refresh-edge-now">立即刷新内置 Edge</button>
+        <!-- Multi-Browser Merge Row -->
+        <div>
+          <div class="format-col-title" style="margin-bottom:7px;">方式二：从本机浏览器读取或导入 cookies.txt 合并到内置库</div>
+          <div class="edge-tools-row">
+            <select class="mini-select" id="ck-import-browser" style="height:32px;font-size:12px;">
+              <option value="chrome">Google Chrome</option>
+              <option value="edge">系统 Edge</option>
+              <option value="firefox">Firefox</option>
+              <option value="brave">Brave</option>
+              <option value="vivaldi">Vivaldi</option>
+              <option value="opera">Opera</option>
+            </select>
+            <button class="neu-btn sm-btn" id="btn-sync-system-edge">读取并合并</button>
+            <button class="neu-btn sm-btn" id="btn-import-edge-file">导入 cookies.txt 合并</button>
+            <button class="neu-btn sm-btn" id="btn-refresh-edge-now">立即刷新内置窗口</button>
+          </div>
         </div>
       </div>
 
       <div class="modal-footer">
-        <button class="neu-btn sm-btn" id="btn-clear-edge-cookies">清空已存 Cookies</button>
+        <button class="neu-btn sm-btn" id="btn-clear-edge-cookies">清空内置库</button>
         <button class="cta-primary-btn sm-cta" id="btn-done-edge">完成</button>
       </div>
     </div>
@@ -2289,6 +2339,65 @@
           <button type="button" class="neu-btn sm-btn" id="btn-dep-abort" hidden>取消部署</button>
           <button type="button" class="cta-primary-btn sm-cta" id="btn-dep-start">立即一键下载部署</button>
           <button type="button" class="cta-primary-btn sm-cta" id="btn-dep-done" hidden>完成并立即使用</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== ENVIRONMENT & TOOLS ONE-CLICK INSTALLER MODAL ==================== -->
+  <div class="modal-backdrop" id="tools-modal" hidden>
+    <div class="modal-sheet">
+      <div class="modal-header">
+        <div>
+          <h3>运行环境与工具一键安装</h3>
+          <p class="modal-sub">便携安装至用户目录，无需管理员权限与环境变量配置，安装完成后立即生效（无需重启）</p>
+        </div>
+        <button class="icon-circle-sm" id="btn-close-tools" title="关闭">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M18 6L6 18M6 6l12 12"/></svg>
+        </button>
+      </div>
+
+      <div class="modal-body" style="display:flex;flex-direction:column;gap:11px;">
+        <div class="tip-banner warn" id="tools-reason-banner" hidden></div>
+
+        <div class="field-row" id="tools-mirror-row">
+          <label>下载源策略（支持断点续传与失败自动切换）</label>
+          <select class="neu-select" id="tools-mirror-sel">
+            <option value="auto">自动优选（官方源优先，失败自动切备用/镜像源）</option>
+            <option value="hf_mirror">国内加速镜像优先（gh-proxy / 适合无代理环境）</option>
+            <option value="official">官方直连（GitHub Releases / 适合已开代理）</option>
+          </select>
+        </div>
+
+        <div class="tools-list" id="tools-list"></div>
+
+        <div class="dep-progress-card" id="tools-progress-card" hidden>
+          <div class="dep-steps" id="tools-steps-list"></div>
+          <div class="dep-bar-row">
+            <div class="dep-bar-track"><div class="dep-bar-fill" id="tools-prog-fill"></div></div>
+            <strong class="dep-bar-pct" id="tools-prog-pct">0%</strong>
+          </div>
+          <div style="display:flex;justify-content:space-between;font-size:11px;color:var(--ink-2);gap:8px;">
+            <span id="tools-prog-msg">准备中...</span>
+            <span id="tools-prog-stats" style="font-variant-numeric:tabular-nums;white-space:nowrap;"></span>
+          </div>
+        </div>
+
+        <div class="tip-banner ok" id="tools-done-banner" hidden></div>
+        <div class="tip-banner err" id="tools-err-banner" hidden></div>
+      </div>
+
+      <div class="modal-footer">
+        <label class="ed-inline-check" style="font-size:11.5px;color:var(--ink-3);">
+          <input type="checkbox" id="tools-dismiss-cb" />
+          <span>启动时不再自动提醒</span>
+        </label>
+        <div style="display:flex;gap:8px;align-items:center;">
+          <button type="button" class="neu-btn sm-btn" id="btn-tools-refresh">重新检测</button>
+          <button type="button" class="neu-btn sm-btn" id="btn-tools-continue" hidden>仍然继续</button>
+          <button type="button" class="neu-btn sm-btn" id="btn-tools-abort" hidden>取消安装</button>
+          <button type="button" class="cta-primary-btn sm-cta" id="btn-tools-install-all">一键安装全部缺失组件</button>
+          <button type="button" class="cta-primary-btn sm-cta" id="btn-tools-done" hidden>完成</button>
         </div>
       </div>
     </div>

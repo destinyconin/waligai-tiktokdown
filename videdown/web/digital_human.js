@@ -923,6 +923,7 @@
     // Generate Digital Human Video CTA
     $("dh-btn-generate").addEventListener("click", async () => {
       if (!api() || dh.generating) return;
+      if (window.__ensureFfmpegReady && !window.__ensureFfmpegReady("「数字人视频生成与音画混音」需要 FFmpeg 音视频引擎。")) return;
       const mid = $("dh-model-sel").value;
       const spec = dh.models.find((m) => m.id === mid);
       if (spec && spec.kind === "managed_dh" && !spec.ready) {

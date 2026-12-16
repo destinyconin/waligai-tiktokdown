@@ -1852,6 +1852,7 @@
     });
     $("ed-btn-asr").addEventListener("click", async () => {
       if (!api() || !ed.media) { toast("请先添加视频素材"); return; }
+      if (window.__ensureFfmpegReady && !window.__ensureFfmpegReady("「开始识别字幕」需要 FFmpeg 提取视频音轨供 Whisper 识别。")) return;
       const lang = $("ed-lang-select").value || "auto";
       const r = await api().studio_recognize_subtitles(ed.media.path, lang, "");
       if (r && r.ok) toast("开始本地 AI 识别并自动对齐时间线...");
@@ -2007,6 +2008,7 @@
 
     $("ed-btn-sep-uvr").addEventListener("click", async () => {
       if (!api() || !ed.media) { toast("请先添加视频素材"); return; }
+      if (window.__ensureFfmpegReady && !window.__ensureFfmpegReady("「UVR 人声与伴奏分离」需要 FFmpeg 解码音轨。")) return;
       const r = await api().studio_separate_vocals(ed.media.path);
       if (r && r.ok) toast("开始 AI 分离人声与伴奏，进度见底部状态栏...");
       else toast((r && r.error) || "启动分离失败");
@@ -2217,6 +2219,7 @@
     // --- Export Complete Final Video ---
     $("ed-btn-export-video").addEventListener("click", async () => {
       if (!api() || !ed.media) { toast("请先添加视频素材"); return; }
+      if (window.__ensureFfmpegReady && !window.__ensureFfmpegReady("「字幕编辑 · 导出成品视频」需要 FFmpeg 音视频引擎来合成画面、字幕与多音轨。")) return;
       const btn = $("ed-btn-export-video");
       btn.disabled = true;
       try {

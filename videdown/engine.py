@@ -23,12 +23,19 @@ import yt_dlp
 from yt_dlp.utils import DownloadCancelled
 
 from .douyin_patch import install_douyin_patch, resolve_douyin_url
+from .edge_cookies import (
+    BROWSER_DISPLAY_NAMES,
+    detect_installed_browsers,
+    detect_site_from_url,
+    edge_cookies_path,
+)
 from .hardware import detect_hardware
 from .options import (
     AUDIO_ONLY_EXTS,
     build_download_args,
     extract_format_options,
     find_ffmpeg,
+    find_js_runtime,
     fmt_bytes,
     fmt_duration,
     get_video_format_preset,
@@ -93,44 +100,144 @@ def extract_urls(text: str) -> list[str]:
     return out
 
 
-def is_cookie_error(msg: str) -> bool:
-    low = msg.lower()
+def _cookie_source_label(source_id: str) -> str:
+    cs = (source_id or "").strip()
+    if cs == "builtin":
+        return "内置同步 Cookies"
+    if cs == "none":
+        return "访客模式（无 Cookie）"
+    if cs.startswith("browser:"):
+        br = cs.split(":", 1)[1].strip().lower()
+        return f"{BROWSER_DISPLAY_NAMES.get(br, br)} Cookies"
+    if cs.startswith("file:"):
+        return f"文件 ({Path(cs.split(':', 1)[1].strip()).name})"
+    return cs or "默认"
+
+
+def build_cookie_candidates(settings: Settings, preferred_source: str | None = None) -> list[tuple[str, str]]:
+    """Build ordered, deduplicated list of (source_id, label) cookie candidates.
+
+    Starts with preferred_source (if specified), then the user's configured primary source.
+    When settings.cookies_auto_fallback is enabled, appends other available sources (builtin vault,
+    installed desktop browsers, and finally guest mode) so users never have to manually bounce
+    between Chrome and Edge for x.com / YouTube / Douyin links.
+    """
+    ordered: list[str] = []
+
+    def add(src: str) -> None:
+        s = (src or "").strip()
+        if s and s not in ordered:
+            ordered.append(s)
+
+    if preferred_source:
+        add(preferred_source)
+
+    if settings.cookies_browser:
+        add(f"browser:{settings.cookies_browser.strip().lower()}")
+    elif settings.cookies_file.strip():
+        add(f"file:{settings.cookies_file.strip()}")
+    elif settings.auto_sync_edge_cookies:
+        ec = edge_cookies_path()
+        add("builtin" if (ec.is_file() and ec.stat().st_size > 0) else "none")
+    else:
+        add("none")
+
+    if settings.cookies_auto_fallback:
+        ec = edge_cookies_path()
+        if ec.is_file() and ec.stat().st_size > 0:
+            add("builtin")
+        if settings.cookies_file.strip() and os.path.isfile(settings.cookies_file.strip()):
+            add(f"file:{settings.cookies_file.strip()}")
+        installed = detect_installed_browsers()
+        for br in ("chrome", "edge", "firefox", "brave", "vivaldi", "opera"):
+            if br in installed:
+                add(f"browser:{br}")
+        add("none")
+
+    return [(cid, _cookie_source_label(cid)) for cid in ordered]
+
+
+def _is_browser_db_error(msg: str) -> bool:
+    low = (msg or "").lower()
+    return any(k in low for k in ("could not copy", "dpapi", "failed to decrypt", "app-bound", "cookie database", "could not find chrome", "could not find edge", "could not find firefox", "could not find brave", "v20"))
+
+
+def is_cookie_error(msg: str, url: str = "") -> bool:
+    low = (msg or "").lower()
+    if any(k in low for k in ("unsupported url", "proxy", "timed out", "getaddrinfo failed", "name or service not known")):
+        return False
     keywords = (
         "fresh cookies",
         "cookies",
         "sign in to confirm",
         "not a bot",
+        "http error 401",
+        "http error 403",
         "http error 412",
+        "http error 429",
+        "rate limit",
+        "too many requests",
         "precondition failed",
         "login required",
         "log in",
+        "sign in",
         "account is required",
         "age-restricted",
+        "nsfw",
+        "protected",
+        "guest token",
+        "authorization",
+        "authenticate",
         "unable to extract webpage",
+        "requested format is not available",
+        "could not copy",
+        "dpapi",
+        "failed to decrypt",
+        "v20",
+        "no status found",
+        "error(s) while querying api",
     )
-    return any(k in low for k in keywords)
+    if any(k in low for k in keywords):
+        return True
+    site = detect_site_from_url(url)
+    if site["key"] == "x" and any(k in low for k in ("no video could be found", "http error 404", "unable to download", "twitter")):
+        return True
+    return False
 
 
-def friendly_error_hint(msg: str) -> str:
-    low = msg.lower()
-    if "fresh cookies" in low or ("douyin" in low and ("cookie" in low or "detail json" in low)):
-        return "抖音需要最新的 Edge Cookies（不强制登录，但需通过一次页面加载/安全验证生成有效 Cookie）：请点击「同步 Edge Cookies」打开该页面加载完毕后关闭窗口，程序会自动保存并重新解析。"
-    if "sign in to confirm" in low or "not a bot" in low:
-        return "YouTube 触发了人机验证：请点击「同步 Edge Cookies」在内置 Edge 中登录 YouTube，系统会自动保存并持续同步 Cookies。"
-    if "http error 412" in low or "precondition failed" in low:
-        return "站点返回 412 风控拦截：请点击「同步 Edge Cookies」打开 B站页面并保持登录态，同步后自动重试即可。"
-    if "cookies" in low and ("dpapi" in low or "could not copy" in low or "permission" in low):
-        return "外部浏览器锁定或加密了 Cookie 数据库：请改用顶部的「Edge Cookies 自动同步」功能（内置 Edge 内核自动同步保存，无需关闭外部浏览器）。"
-    if "ffmpeg" in low and ("not found" in low or "is not installed" in low):
-        return "未找到 FFmpeg：请在「设置 → FFmpeg 路径」指定 ffmpeg.exe，或安装 FFmpeg。"
-    if "proxy" in low or "timed out" in low or "connection" in low:
-        return "网络连接失败或超时：请检查网络或在「设置 → 代理地址」中配置可用代理。"
+def friendly_error_hint(msg: str, url: str = "", tried_sources: list[str] | None = None) -> str:
+    low = (msg or "").lower()
+    site = detect_site_from_url(url)
+    tried_note = ""
+    if tried_sources and len(tried_sources) > 1:
+        tried_note = f"（已自动依次尝试：{' → '.join(tried_sources)}）"
+
     if "仅下载到纯音频文件" in low:
-        return "为避免误存无画面的纯音频，任务已拦截。请确认：① 已安装 FFmpeg（用于合并 YouTube 分离的音视频流）；② 顶部 Cookies 已同步登录；③ 本机已安装 Node.js 或 Deno 供 YouTube 解析视频流。"
-    if "requested format is not available" in low:
-        return "未能匹配到可用视频流：可能是站点要求登录态（请点击「同步 Edge Cookies」登录）或本机缺少 Node.js / Deno 运行时。"
+        return "为避免误存无画面的纯音频，任务已拦截。请确认：① 已安装 FFmpeg（用于合并 YouTube 分离的音视频流）；② 点击上方「Cookies」已同步登录；③ 本机已安装 Deno / Node.js 供 YouTube 解析视频流。"
+    if "ffmpeg" in low and ("not found" in low or "is not installed" in low):
+        return "未找到 FFmpeg：点击「一键安装 FFmpeg / 工具」即可免配置自动下载安装，无需管理员权限。"
+    if "proxy" in low or "timed out" in low or "connection" in low:
+        return "网络连接失败或超时：请检查网络或在「设置 / 代理」中配置可用代理地址（如 http://127.0.0.1:7890）。"
     if "unsupported url" in low:
         return "暂不支持该链接格式，请确认复制的是完整的视频页面地址。"
+    if site["key"] == "x":
+        if _is_browser_db_error(low):
+            return f"外部浏览器锁定或加密了 Cookie 数据库{tried_note}。最稳方法：① 点右上角「去登录/同步 X / Twitter」→ ② 在弹出窗口登录 X 账号 → ③ 关闭窗口即可自动保存并重试！"
+        return f"X / Twitter 限制了当前访问（常见原因：未登录、限流、敏感/年龄限制内容或 Cookie 失效）{tried_note}。操作：① 点击「去登录/同步 X / Twitter」→ ② 在弹出窗口登录并确认能看到该视频 → ③ 直接关闭窗口，程序会自动保存并重新解析。"
+    if "fresh cookies" in low or ("douyin" in low and ("cookie" in low or "detail json" in low)):
+        return f"抖音需要最新的 Cookies（不强制登录，通过一次页面加载/验证即可）{tried_note}：① 点击「去登录/同步 抖音」→ ② 等待页面加载或通过滑块验证 → ③ 关闭窗口自动保存并重试。"
+    if "sign in to confirm" in low or "not a bot" in low:
+        return f"YouTube 触发了人机验证{tried_note}：① 点击「去登录/同步 YouTube」→ ② 在弹出窗口登录 Google 账号 → ③ 关闭窗口自动保存并重试。"
+    if "http error 412" in low or "precondition failed" in low:
+        return f"B站返回 412 风控拦截{tried_note}：① 点击「去登录/同步 B站」→ ② 登录账号并刷新 → ③ 关闭窗口自动保存并重试。"
+    if _is_browser_db_error(low):
+        return f"外部浏览器（Chrome / Edge 等）正在运行锁定或启用了加密，无法直接读取{tried_note}。建议点击「去登录/同步 {site['label']}」使用内置窗口登录，无需关闭外部浏览器即可长期保存。"
+    if "requested format is not available" in low:
+        if site["key"] == "youtube" and not find_js_runtime().get("ok"):
+            return f"YouTube 未返回可用高清视频流：检测到本机尚未安装 Deno / Node.js 运行时，请点击「一键安装工具」安装 Deno（约 42 MB），或同步 YouTube Cookies 后重试。"
+        return f"未能匹配到可用视频流{tried_note}：建议点击「去登录/同步 {site['label']}」同步登录态，或打开「Cookies 中心」切换/合并其他浏览器。"
+    if is_cookie_error(msg, url):
+        return f"该链接需要有效的 {site['label']} 登录态 / Cookies{tried_note}：① 点击「去登录/同步 {site['label']}」→ ② 在弹出窗口登录或刷新 → ③ 关闭窗口即可自动保存并重新解析。"
     return ""
 
 
@@ -514,6 +621,7 @@ class DownloadTask:
     media_kind: str = "video"  # "video" | "audio"
     video_container: str = "mp4"
     fmt_result_tag: str = ""
+    preferred_cookie_source: str = ""
     error: str = ""
     hint: str = ""
     created_at: int = field(default_factory=lambda: int(time.time()))
@@ -584,7 +692,7 @@ class DownloadEngine:
             self._logs.clear()
 
     # --------------------------------------------------------------- parse
-    def parse_url_async(self, raw_text: str) -> dict[str, Any]:
+    def parse_url_async(self, raw_text: str, preferred_cookie_source: str = "") -> dict[str, Any]:
         urls = extract_urls(raw_text)
         if not urls:
             return {"ok": False, "error": "请输入有效的视频链接"}
@@ -592,48 +700,91 @@ class DownloadEngine:
         with self._lock:
             self._parse_seq += 1
             seq = self._parse_seq
-        t = threading.Thread(target=self._run_parse, args=(seq, url), daemon=True)
+        t = threading.Thread(
+            target=self._run_parse,
+            args=(seq, url, (preferred_cookie_source or "").strip()),
+            daemon=True,
+        )
         t.start()
         return {"ok": True, "url": url, "seq": seq, "total_urls": len(urls)}
 
-    def _run_parse(self, seq: int, url: str) -> None:
+    def _run_parse(self, seq: int, url: str, preferred_cookie_source: str = "") -> None:
         def send_prog(pct: int, msg: str) -> None:
             if seq == self._parse_seq:
                 self._emit("parse_progress", {"seq": seq, "percent": pct, "message": msg, "active": True})
 
         send_prog(15, "正在连接平台并提取视频元数据...")
         self.log("app", f"开始解析：{url}", "[解析] ")
+        candidates = build_cookie_candidates(self.settings, preferred_source=preferred_cookie_source or None)
+        tried_labels: list[str] = []
+        primary_err = ""
+        last_err = ""
+        used_source_id = candidates[0][0] if candidates else "none"
+        used_source_label = candidates[0][1] if candidates else "默认"
+        fallback_used = False
+        info: dict[str, Any] | None = None
+        thumb_path, thumb_data = "", ""
+
         try:
-            args = network_args(self.settings) + [
-                "--flat-playlist",
-                "--skip-download",
-                "--yes-playlist" if self.settings.yes_playlist else "--no-playlist",
-            ]
-            opts, _ = _parse_ytdlp_opts(args)
-            logger = _YdlLogger(lambda lvl, m: self.log(lvl, m, "[解析] "))
-            opts.update(logger=logger, noprogress=True)
+            for idx, (src_id, src_label) in enumerate(candidates):
+                if seq != self._parse_seq:
+                    return
+                if idx == 0:
+                    send_prog(32, f"正在获取视频信息（{src_label}）...")
+                else:
+                    pct = min(64, 34 + idx * 8)
+                    send_prog(pct, f"正在自动切换尝试 {src_label}...")
+                    self.log("info", f"主来源受限，自动尝试：{src_label}", "[解析] ")
 
-            send_prog(38, "正在获取视频清晰度与音轨信息...")
-            with yt_dlp.YoutubeDL(opts) as ydl:
-                resolved_url = resolve_douyin_url(url, ydl)
-                info = ydl.extract_info(resolved_url, download=False)
-                if info is None:
-                    raise RuntimeError(logger.last_error or "未能获取到视频信息")
-                info = ydl.sanitize_info(info)
+                args = network_args(self.settings, cookie_source=src_id) + [
+                    "--flat-playlist",
+                    "--skip-download",
+                    "--yes-playlist" if self.settings.yes_playlist else "--no-playlist",
+                ]
+                opts, _ = _parse_ytdlp_opts(args)
+                logger = _YdlLogger(lambda lvl, m: self.log(lvl, m, "[解析] "))
+                opts.update(logger=logger, noprogress=True)
+                tried_labels.append(src_label)
 
-                send_prog(72, "正在加载封面预览与计算体积...")
-                thumb_url = info.get("thumbnail") or ""
-                if not thumb_url:
-                    thumbs = info.get("thumbnails") or []
-                    if thumbs:
-                        thumb_url = thumbs[-1].get("url") or ""
-                thumb_path, thumb_data = "", ""
-                if thumb_url:
-                    try:
-                        with ydl.urlopen(thumb_url) as resp:
-                            thumb_path, thumb_data = _cache_thumbnail(thumb_url, resp.read())
-                    except Exception:
-                        thumb_path, thumb_data = "", ""
+                try:
+                    with yt_dlp.YoutubeDL(opts) as ydl:
+                        resolved_url = resolve_douyin_url(url, ydl)
+                        cand_info = ydl.extract_info(resolved_url, download=False)
+                        if cand_info is None:
+                            raise RuntimeError(logger.last_error or "未能获取到视频信息")
+                        cand_info = ydl.sanitize_info(cand_info)
+
+                        send_prog(72, "正在加载封面预览与计算体积...")
+                        thumb_url = cand_info.get("thumbnail") or ""
+                        if not thumb_url:
+                            thumbs = cand_info.get("thumbnails") or []
+                            if thumbs:
+                                thumb_url = thumbs[-1].get("url") or ""
+                        if thumb_url:
+                            try:
+                                with ydl.urlopen(thumb_url) as resp:
+                                    thumb_path, thumb_data = _cache_thumbnail(thumb_url, resp.read())
+                            except Exception:
+                                thumb_path, thumb_data = "", ""
+
+                    info = cand_info
+                    used_source_id = src_id
+                    used_source_label = src_label
+                    fallback_used = idx > 0
+                    if fallback_used:
+                        self.log("app", f"已自动切换为 {src_label} 解析成功！", "[Cookies] ")
+                    break
+                except Exception as exc:
+                    err_txt = clean_text(getattr(exc, "msg", None) or str(exc)) or logger.last_error or "解析失败"
+                    last_err = err_txt
+                    if not primary_err or (_is_browser_db_error(primary_err) and not _is_browser_db_error(err_txt)):
+                        primary_err = err_txt
+                    can_retry = (idx + 1 < len(candidates)) and (is_cookie_error(err_txt, url) or _is_browser_db_error(err_txt))
+                    if not can_retry:
+                        raise RuntimeError(primary_err or err_txt) from None
+
+            if info is None:
+                raise RuntimeError(primary_err or last_err or "未能获取到视频信息")
 
             if seq != self._parse_seq:
                 return
@@ -715,6 +866,9 @@ class DownloadEngine:
                     "subtitles_summary": sub_summary,
                 }
 
+            result["cookies_source_used"] = used_source_id
+            result["cookies_source_label"] = used_source_label
+            result["cookies_fallback_used"] = fallback_used
             send_prog(100, "解析完成")
             self.log("app", f"解析成功：{title}", "[解析] ")
             self._emit("parse_done", result)
@@ -722,14 +876,24 @@ class DownloadEngine:
             if seq != self._parse_seq:
                 return
             err = clean_text(getattr(e, "msg", None) or str(e)) or "解析失败"
-            hint = friendly_error_hint(err)
+            site = detect_site_from_url(url)
+            low_err = err.lower()
+            hint = friendly_error_hint(err, url=url, tried_sources=tried_labels)
+            needs_ffmpeg = ("ffmpeg" in low_err) and not find_ffmpeg(self.settings)
+            needs_js = (site["key"] == "youtube") and not find_js_runtime().get("ok") and ("requested format" in low_err or "js" in low_err or "challenge" in low_err or "signature" in low_err)
             self.log("error", err, "[解析] ")
             self._emit("parse_error", {
                 "seq": seq,
                 "url": url,
                 "error": err,
                 "hint": hint,
-                "needs_cookies": is_cookie_error(err),
+                "needs_cookies": is_cookie_error(err, url) or _is_browser_db_error(err),
+                "site_key": site["key"],
+                "site_label": site["label"],
+                "site_login_url": site["login_url"],
+                "tried_sources": tried_labels,
+                "needs_ffmpeg": needs_ffmpeg,
+                "needs_js_runtime": needs_js,
             })
 
     # --------------------------------------------------------------- queue
@@ -742,11 +906,18 @@ class DownloadEngine:
         items: list[dict[str, Any]],
         selected_format: dict[str, Any] | None = None,
         single_item: bool = False,
+        preferred_cookie_source: str = "",
     ) -> list[dict[str, Any]]:
         out_dir = self.settings.output_dir
         os.makedirs(out_dir, exist_ok=True)
         created: list[dict[str, Any]] = []
-        args = build_download_args(self.settings, selected_format, single_item=single_item)
+        pref_cs = (preferred_cookie_source or "").strip()
+        args = build_download_args(
+            self.settings,
+            selected_format,
+            single_item=single_item,
+            cookie_source=pref_cs or None,
+        )
         q_tag = (selected_format or {}).get("quality_tag") or "自动"
         f_label = (selected_format or {}).get("label") or "最佳画质"
         media_kind = "audio" if (selected_format or {}).get("kind") == "audio" else "video"
@@ -805,6 +976,7 @@ class DownloadEngine:
                     phash_audio_threshold=int(self.settings.phash_audio_threshold or 35),
                     media_kind=media_kind,
                     video_container=video_container,
+                    preferred_cookie_source=pref_cs,
                 )
                 self._tasks.insert(0, task)
                 created.append(task.to_public())
@@ -951,16 +1123,48 @@ class DownloadEngine:
             run_args = self._args_with_output_dir(run_args, str(staging_dir))
 
         try:
-            opts, _ = _parse_ytdlp_opts(run_args + [task.url])
-            opts.update(
-                logger=logger,
-                noprogress=True,
-                progress_hooks=[progress_hook],
-                postprocessor_hooks=[pp_hook],
-            )
-            with yt_dlp.YoutubeDL(opts) as ydl:
-                dl_url = resolve_douyin_url(task.url, ydl)
-                ret = ydl.download([dl_url])
+            dl_candidates = build_cookie_candidates(self.settings, preferred_source=task.preferred_cookie_source or None)
+            ret = 1
+            dl_primary_err = ""
+            for c_idx, (c_src, c_label) in enumerate(dl_candidates):
+                if task.cancel_event.is_set() or self._shutdown:
+                    raise _UserCancelled()
+                attempt_args = run_args if c_idx == 0 else self._args_with_cookie_source(run_args, c_src)
+                if c_idx > 0:
+                    task.state = "running"
+                    task.status_text = f"自动切换 {c_label}..."
+                    push(True)
+                    self.log("info", f"下载主来源受限，自动尝试：{c_label}", f"[#{task.id}] ")
+                logger.last_error = ""
+                opts, _ = _parse_ytdlp_opts(attempt_args + [task.url])
+                opts.update(
+                    logger=logger,
+                    noprogress=True,
+                    progress_hooks=[progress_hook],
+                    postprocessor_hooks=[pp_hook],
+                )
+                try:
+                    with yt_dlp.YoutubeDL(opts) as ydl:
+                        dl_url = resolve_douyin_url(task.url, ydl)
+                        ret = ydl.download([dl_url])
+                    if ret == 0 or task.cancel_event.is_set() or self._shutdown:
+                        if c_idx > 0 and ret == 0:
+                            self.log("app", f"已自动切换为 {c_label} 完成下载！", f"[#{task.id}] ")
+                        break
+                    err_txt = logger.last_error or f"下载返回错误码 {ret}"
+                    if not dl_primary_err:
+                        dl_primary_err = err_txt
+                    if not (c_idx + 1 < len(dl_candidates) and not downloaded_files and (is_cookie_error(err_txt, task.url) or _is_browser_db_error(err_txt))):
+                        break
+                except DownloadCancelled:
+                    raise
+                except Exception as exc:
+                    err_txt = clean_text(getattr(exc, "msg", None) or str(exc)) or logger.last_error or "下载失败"
+                    if not dl_primary_err or (_is_browser_db_error(dl_primary_err) and not _is_browser_db_error(err_txt)):
+                        dl_primary_err = err_txt
+                    if c_idx + 1 < len(dl_candidates) and not downloaded_files and (is_cookie_error(err_txt, task.url) or _is_browser_db_error(err_txt)):
+                        continue
+                    raise RuntimeError(dl_primary_err or err_txt) from None
 
             if task.cancel_event.is_set() or self._shutdown:
                 task.state = "cancelled"
@@ -968,11 +1172,11 @@ class DownloadEngine:
                 task.speed_text = task.eta_text = ""
                 self.log("warning", "任务已取消", f"[#{task.id}] ")
             elif ret:
-                err = logger.last_error or f"下载返回错误码 {ret}"
+                err = dl_primary_err or logger.last_error or f"下载返回错误码 {ret}"
                 task.state = "error"
                 task.status_text = "下载失败"
                 task.error = err
-                task.hint = friendly_error_hint(err)
+                task.hint = friendly_error_hint(err, url=task.url)
                 task.speed_text = task.eta_text = ""
                 self.log("error", err, f"[#{task.id}] ")
             else:
@@ -1071,6 +1275,31 @@ class DownloadEngine:
 
         self._emit_task(task)
         self._schedule()
+
+    @staticmethod
+    def _args_with_cookie_source(args: list[str], cookie_source: str) -> list[str]:
+        out: list[str] = []
+        i = 0
+        while i < len(args):
+            if args[i] in ("--cookies", "--cookies-from-browser") and i + 1 < len(args):
+                i += 2
+                continue
+            out.append(args[i])
+            i += 1
+        cs = (cookie_source or "").strip()
+        if cs == "builtin":
+            ec = edge_cookies_path()
+            if ec.is_file() and ec.stat().st_size > 0:
+                out = ["--cookies", str(ec)] + out
+        elif cs.startswith("browser:"):
+            br = cs.split(":", 1)[1].strip()
+            if br:
+                out = ["--cookies-from-browser", br] + out
+        elif cs.startswith("file:"):
+            fp = cs.split(":", 1)[1].strip()
+            if fp and os.path.isfile(fp):
+                out = ["--cookies", fp] + out
+        return out
 
     @staticmethod
     def _args_with_output_dir(args: list[str], new_dir: str) -> list[str]:

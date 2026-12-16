@@ -17,7 +17,9 @@ from . import APP_NAME, __version__
 from .edge_cookies import (
     clear_synced_cookies,
     compute_cookie_summary,
+    detect_installed_browsers,
     import_netscape_file,
+    sync_from_system_browser,
     sync_from_system_edge,
     sync_from_webview2,
 )
@@ -71,6 +73,11 @@ from .subtitles import (
     translate_subtitle_file,
     uninstall_whisper_model,
     write_srt,
+)
+from .tools_manager import (
+    get_tools_status as _get_tools_status,
+    install_tool as _install_tool,
+    uninstall_tool as _uninstall_tool,
 )
 from .updater import check_ytdlp_update as _check_ytdlp_update
 from .updater import install_ytdlp_update as _install_ytdlp_update
@@ -225,13 +232,17 @@ class AppBridge:
         ff = find_ffmpeg(self.settings)
         js_rt = js_runtime_args()
         edge_summary = self._silent_refresh_edge_cookies()
+        tools = _get_tools_status(self.settings)
         return {
             "app_name": APP_NAME,
             "version": __version__,
             "ytdlp_version": yt_dlp.version.__version__,
-            "ffmpeg_path": ff,
-            "ffmpeg_ok": bool(ff),
-            "js_runtime": js_rt[1] if len(js_rt) > 1 else ("deno" if ff else "auto"),
+            "ffmpeg_path": tools["ffmpeg_path"],
+            "ffmpeg_ok": tools["ffmpeg_ok"],
+            "js_runtime_ok": tools["js_runtime_ok"],
+            "js_runtime": tools["js_runtime_label"] or (js_rt[1] if len(js_rt) > 1 else "auto"),
+            "tools": tools,
+            "installed_browsers": detect_installed_browsers(),
             "settings": self.settings.to_dict(),
             "browsers": BROWSERS,
             "containers": CONTAINERS,
@@ -581,17 +592,19 @@ class AppBridge:
         return compute_cookie_summary()
 
     def sync_edge_cookies(self, mode: str = "webview") -> dict[str, Any]:
-        if mode == "system":
-            res = sync_from_system_edge()
+        m = (mode or "webview").strip().lower()
+        if m == "system" or m.startswith("browser:"):
+            br = "edge" if m == "system" else m.split(":", 1)[1].strip()
+            res = sync_from_system_browser(br)
             if res.get("ok"):
-                self.engine.log("app", f"已从系统 Edge 同步保存 Cookies（共 {res.get('total', 0)} 条）", "[Cookies] ")
+                self.engine.log("app", f"已从 {br} 读取并合并 Cookies（共 {res.get('total', 0)} 条）", "[Cookies] ")
                 self._push_event("edge_cookies_updated", res)
             else:
-                self.engine.log("warning", res.get("error", "同步系统 Edge 失败"), "[Cookies] ")
+                self.engine.log("warning", res.get("error", f"读取 {br} 失败"), "[Cookies] ")
             return res
 
         res = sync_from_webview2(self._window)
-        self.engine.log("app", f"已从内置 Edge 同步保存 Cookies（共 {res.get('total', 0)} 条）", "[Cookies] ")
+        self.engine.log("app", f"已从内置窗口同步保存 Cookies（共 {res.get('total', 0)} 条）", "[Cookies] ")
         self._push_event("edge_cookies_updated", res)
         return res
 
@@ -616,7 +629,7 @@ class AppBridge:
 
             self._sync_stop.clear()
             win = webview.create_window(
-                title="Edge Cookies 自动同步（页面加载或登录完成后关闭此窗口即可）",
+                title="Cookies 登录与自动同步（登录或看到视频后直接关闭此窗口即可）",
                 url=target_url,
                 width=1120,
                 height=760,
@@ -721,12 +734,12 @@ class AppBridge:
         return {"ok": ok}
 
     # --------------------------------------------------------------- parse & download
-    def parse_url(self, raw_text: str) -> dict[str, Any]:
+    def parse_url(self, raw_text: str, preferred_cookie_source: str = "") -> dict[str, Any]:
         if self.settings.auto_sync_edge_cookies:
             summary = self._silent_refresh_edge_cookies()
             if summary.get("total", 0) > 0:
                 self._push_event("edge_cookies_updated", summary)
-        return self.engine.parse_url_async(raw_text)
+        return self.engine.parse_url_async(raw_text, preferred_cookie_source=preferred_cookie_source)
 
     def start_download(self, payload: dict[str, Any]) -> dict[str, Any]:
         if self.settings.auto_sync_edge_cookies:
@@ -744,7 +757,13 @@ class AppBridge:
             if not urls:
                 return {"ok": False, "error": "请先粘贴或输入视频链接"}
             items = [{"url": u, "title": u} for u in urls]
-        created = self.engine.enqueue(items, selected_format, single_item=single_item)
+        pref_cs = str(payload.get("cookie_source") or "").strip()
+        created = self.engine.enqueue(
+            items,
+            selected_format,
+            single_item=single_item,
+            preferred_cookie_source=pref_cs,
+        )
         return {
             "ok": True,
             "count": len(created),
@@ -853,12 +872,15 @@ class AppBridge:
         self.settings.update_from(patch or {})
         self.settings.save()
         ff = find_ffmpeg(self.settings)
+        tools = _get_tools_status(self.settings)
         return {
             "ok": True,
             "settings": self.settings.to_dict(),
             "default_formats": default_format_options(self.settings.container),
-            "ffmpeg_path": ff,
-            "ffmpeg_ok": bool(ff),
+            "ffmpeg_path": tools["ffmpeg_path"],
+            "ffmpeg_ok": tools["ffmpeg_ok"],
+            "js_runtime_ok": tools["js_runtime_ok"],
+            "tools": tools,
             "disk": disk_space_info(self.settings.output_dir),
             "hardware": detect_hardware(self.settings.ai_compute_device),
             "runtime_summary": get_runtime_storage_summary(self.settings.ai_compute_device),
@@ -873,12 +895,15 @@ class AppBridge:
         self.settings.update_from(fresh.to_dict())
         self.settings.save()
         ff = find_ffmpeg(self.settings)
+        tools = _get_tools_status(self.settings)
         return {
             "ok": True,
             "settings": self.settings.to_dict(),
             "default_formats": default_format_options(self.settings.container),
-            "ffmpeg_path": ff,
-            "ffmpeg_ok": bool(ff),
+            "ffmpeg_path": tools["ffmpeg_path"],
+            "ffmpeg_ok": tools["ffmpeg_ok"],
+            "js_runtime_ok": tools["js_runtime_ok"],
+            "tools": tools,
             "disk": disk_space_info(self.settings.output_dir),
             "hardware": detect_hardware(self.settings.ai_compute_device),
             "runtime_summary": get_runtime_storage_summary(self.settings.ai_compute_device),
@@ -886,6 +911,66 @@ class AppBridge:
             "voice_models": get_voice_models_catalog(self.settings.ai_compute_device),
             "digital_human_models": get_digital_human_models_catalog(self.settings.ai_compute_device),
         }
+
+    # --------------------------------------------------------------- External Tools One-Click Installer
+    def get_tools_status(self) -> dict[str, Any]:
+        tools = _get_tools_status(self.settings)
+        return {"ok": True, "tools": tools, "ffmpeg_ok": tools["ffmpeg_ok"], "ffmpeg_path": tools["ffmpeg_path"], "js_runtime_ok": tools["js_runtime_ok"]}
+
+    def start_tool_install(self, tool_id: str, mirror_pref: str = "") -> dict[str, Any]:
+        tid = (tool_id or "").strip().lower()
+        if tid not in ("ffmpeg", "deno", "uv", "all_missing"):
+            return {"ok": False, "error": "未知工具 ID"}
+        eff_mirror = mirror_pref or self.settings.ai_mirror or "auto"
+        job_id = f"tool_{tid}_{int(time.time() * 1000)}"
+        cancel_ev = register_deploy_job(job_id)
+
+        def worker() -> None:
+            try:
+                self.engine.log("app", f"开始一键下载安装运行工具：{tid}", "[环境工具] ")
+                res = _install_tool(
+                    tid,
+                    settings=self.settings,
+                    proxy=self.settings.proxy,
+                    mirror_pref=eff_mirror,
+                    job_id=job_id,
+                    cancel_ev=cancel_ev,
+                    progress_cb=lambda ev: self._push_event("tool_install_progress", ev),
+                )
+                tools = _get_tools_status(self.settings)
+                if res.get("ok") and tools["ffmpeg_ok"] and self.settings.ffmpeg_location and not os.path.exists(self.settings.ffmpeg_location):
+                    self.settings.ffmpeg_location = ""
+                    self.settings.save()
+                payload = {
+                    **res,
+                    "job_id": job_id,
+                    "tool_id": tid,
+                    "tools": tools,
+                    "ffmpeg_ok": tools["ffmpeg_ok"],
+                    "ffmpeg_path": tools["ffmpeg_path"],
+                    "js_runtime_ok": tools["js_runtime_ok"],
+                    "settings": self.settings.to_dict(),
+                }
+                if res.get("ok"):
+                    self.engine.log("app", f"运行工具安装完成：{tid}", "[环境工具] ")
+                elif res.get("cancelled"):
+                    self.engine.log("info", f"已取消安装工具：{tid}", "[环境工具] ")
+                else:
+                    self.engine.log("error", f"运行工具安装失败：{tid} -> {res.get('error')}", "[环境工具] ")
+                self._push_event("tool_install_done", payload)
+            finally:
+                finish_deploy_job(job_id)
+
+        threading.Thread(target=worker, daemon=True).start()
+        return {"ok": True, "started": True, "job_id": job_id}
+
+    def cancel_tool_install(self, job_id: str) -> dict[str, Any]:
+        return {"ok": True, "cancelled": cancel_deploy_job(str(job_id or ""))}
+
+    def uninstall_tool(self, tool_id: str) -> dict[str, Any]:
+        res = _uninstall_tool(tool_id)
+        tools = _get_tools_status(self.settings)
+        return {**res, "tools": tools, "ffmpeg_ok": tools["ffmpeg_ok"], "ffmpeg_path": tools["ffmpeg_path"], "js_runtime_ok": tools["js_runtime_ok"]}
 
     # --------------------------------------------------------------- AI Hardware & One-Click Model Deployment
     def get_ai_status(self) -> dict[str, Any]:

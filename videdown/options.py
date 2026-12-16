@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from .edge_cookies import edge_cookies_path
-from .storage import Settings
+from .storage import Settings, app_data_dir
 
 BROWSERS = ["", "chrome", "edge", "firefox", "brave", "opera", "vivaldi", "chromium"]
 
@@ -222,32 +222,57 @@ def app_base_dir() -> Path:
     return Path(__file__).resolve().parent.parent
 
 
+def managed_tools_dir() -> Path:
+    return app_data_dir() / "tools"
+
+
+def managed_ffmpeg_exe() -> Path:
+    return managed_tools_dir() / "ffmpeg" / ("ffmpeg.exe" if sys.platform == "win32" else "ffmpeg")
+
+
+def managed_deno_exe() -> Path:
+    return managed_tools_dir() / "deno" / ("deno.exe" if sys.platform == "win32" else "deno")
+
+
 def find_ffmpeg(s: Settings | None = None) -> str:
     if s and s.ffmpeg_location.strip():
         p = Path(s.ffmpeg_location.strip())
-        if p.exists():
+        if p.is_file():
             return str(p)
-    # 1) bundled beside executable
+        if p.is_dir():
+            for sub in (p / "ffmpeg.exe", p / "bin" / "ffmpeg.exe", p / "ffmpeg"):
+                if sub.is_file():
+                    return str(sub)
+    # 1) user-level portable install via one-click tool manager (survives app updates, no admin needed)
+    for candidate in (
+        managed_ffmpeg_exe(),
+        managed_tools_dir() / "ffmpeg" / "bin" / "ffmpeg.exe",
+    ):
+        if candidate.is_file():
+            return str(candidate)
+    # 2) bundled beside executable
     for candidate in (
         app_base_dir() / "bin" / "ffmpeg.exe",
         app_base_dir() / "ffmpeg.exe",
         app_base_dir() / "bin" / "ffmpeg",
     ):
-        if candidate.exists():
+        if candidate.is_file():
             return str(candidate)
-    # 2) PATH
+    # 3) PATH
     found = shutil.which("ffmpeg")
     if found:
         return found
-    # 3) Common Windows package manager paths
+    # 4) Common Windows package manager paths
     if sys.platform == "win32":
+        local_app = Path(os.environ.get("LOCALAPPDATA") or (Path.home() / "AppData" / "Local"))
         common = [
             Path(r"C:\ProgramData\chocolatey\bin\ffmpeg.exe"),
             Path(r"C:\ffmpeg\bin\ffmpeg.exe"),
             Path.home() / "scoop" / "shims" / "ffmpeg.exe",
+            local_app / "Microsoft" / "WinGet" / "Links" / "ffmpeg.exe",
         ]
         for c in common:
-            if c.exists():
+            if c.is_file():
                 return str(c)
     return ""
 
@@ -255,28 +280,46 @@ def find_ffmpeg(s: Settings | None = None) -> str:
 _JS_RUNTIME_CACHE: list[str] | None = None
 
 
+def clear_js_runtime_cache() -> None:
+    global _JS_RUNTIME_CACHE
+    _JS_RUNTIME_CACHE = None
+
+
+def find_js_runtime() -> dict[str, Any]:
+    """Locate an installed JS runtime (Deno / Node.js / Bun) for yt-dlp YouTube EJS solving."""
+    # 1) Portable Deno installed by one-click tool manager
+    md = managed_deno_exe()
+    if md.is_file():
+        return {"ok": True, "runtime": "deno", "label": "Deno（内置便携版）", "path": str(md), "managed": True}
+    # 2) PATH
+    for rt, label in (("deno", "Deno"), ("node", "Node.js"), ("bun", "Bun")):
+        p = shutil.which(rt)
+        if p:
+            return {"ok": True, "runtime": rt, "label": label, "path": p, "managed": False}
+    # 3) Common Windows install locations
+    if sys.platform == "win32":
+        local_app = Path(os.environ.get("LOCALAPPDATA") or (Path.home() / "AppData" / "Local"))
+        candidates = [
+            ("deno", "Deno", Path.home() / ".deno" / "bin" / "deno.exe"),
+            ("deno", "Deno", local_app / "Microsoft" / "WinGet" / "Links" / "deno.exe"),
+            ("node", "Node.js", Path(r"C:\Program Files\nodejs\node.exe")),
+            ("node", "Node.js", Path(r"C:\Program Files (x86)\nodejs\node.exe")),
+            ("bun", "Bun", Path.home() / ".bun" / "bin" / "bun.exe"),
+        ]
+        for rt, label, cand in candidates:
+            if cand.is_file():
+                return {"ok": True, "runtime": rt, "label": label, "path": str(cand), "managed": False}
+    return {"ok": False, "runtime": "", "label": "未安装", "path": "", "managed": False}
+
+
 def js_runtime_args() -> list[str]:
-    """Enable node/bun/deno + official EJS solver components for YouTube."""
+    """Enable deno/node/bun + official EJS solver components for YouTube."""
     global _JS_RUNTIME_CACHE
     if _JS_RUNTIME_CACHE is None:
         args: list[str] = ["--remote-components", "ejs:github"]
-        if not shutil.which("deno"):
-            found_rt = ""
-            for rt in ("node", "bun"):
-                p = shutil.which(rt)
-                if p:
-                    found_rt = f"{rt}:{p}"
-                    break
-            if not found_rt and sys.platform == "win32":
-                for candidate in (
-                    Path(r"C:\Program Files\nodejs\node.exe"),
-                    Path(r"C:\Program Files (x86)\nodejs\node.exe"),
-                ):
-                    if candidate.is_file():
-                        found_rt = f"node:{candidate}"
-                        break
-            if found_rt:
-                args += ["--js-runtimes", found_rt]
+        info = find_js_runtime()
+        if info["ok"] and info["path"]:
+            args += ["--js-runtimes", f"{info['runtime']}:{info['path']}"]
         _JS_RUNTIME_CACHE = args
     return list(_JS_RUNTIME_CACHE)
 
@@ -656,18 +699,43 @@ def split_extra_args(text: str) -> list[str]:
     return shlex.split(text)
 
 
-def network_args(s: Settings) -> list[str]:
+def network_args(s: Settings, *, cookie_source: str | None = None) -> list[str]:
+    """Build shared yt-dlp network/auth/ffmpeg/JS-runtime CLI args.
+
+    cookie_source override values:
+      - None: default priority from settings (cookies_browser -> cookies_file -> builtin)
+      - "none": guest mode (no cookies)
+      - "builtin": managed edge_cookies.txt vault (if non-empty)
+      - "browser:<name>": --cookies-from-browser <name>
+      - "file:<path>": --cookies <path>
+    """
     a: list[str] = ["--ignore-config"]
     if s.proxy.strip():
         a += ["--proxy", s.proxy.strip()]
-    if s.cookies_browser:
-        a += ["--cookies-from-browser", s.cookies_browser]
-    elif s.cookies_file.strip():
-        a += ["--cookies", s.cookies_file.strip()]
-    elif s.auto_sync_edge_cookies:
-        ec = edge_cookies_path()
-        if ec.is_file() and ec.stat().st_size > 0:
-            a += ["--cookies", str(ec)]
+    if cookie_source is not None:
+        cs = cookie_source.strip()
+        if cs == "builtin":
+            ec = edge_cookies_path()
+            if ec.is_file() and ec.stat().st_size > 0:
+                a += ["--cookies", str(ec)]
+        elif cs.startswith("browser:"):
+            br = cs.split(":", 1)[1].strip()
+            if br:
+                a += ["--cookies-from-browser", br]
+        elif cs.startswith("file:"):
+            fp = cs.split(":", 1)[1].strip()
+            if fp and os.path.isfile(fp):
+                a += ["--cookies", fp]
+        # "none" intentionally adds no cookies flags
+    else:
+        if s.cookies_browser:
+            a += ["--cookies-from-browser", s.cookies_browser]
+        elif s.cookies_file.strip():
+            a += ["--cookies", s.cookies_file.strip()]
+        elif s.auto_sync_edge_cookies:
+            ec = edge_cookies_path()
+            if ec.is_file() and ec.stat().st_size > 0:
+                a += ["--cookies", str(ec)]
     if s.retries:
         a += ["-R", str(s.retries)]
     ff = find_ffmpeg(s)
@@ -682,8 +750,9 @@ def build_download_args(
     selected_format: dict[str, Any] | None = None,
     *,
     single_item: bool = False,
+    cookie_source: str | None = None,
 ) -> list[str]:
-    a = network_args(s)
+    a = network_args(s, cookie_source=cookie_source)
     a += ["-P", s.output_dir or ".", "-o", s.filename_template or "%(title)s [%(id)s].%(ext)s"]
 
     has_ff = bool(find_ffmpeg(s))

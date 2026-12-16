@@ -12,9 +12,11 @@ from __future__ import annotations
 import email.utils
 import http.cookiejar
 import json
+import os
 import sys
 import threading
 import time
+import urllib.parse
 from pathlib import Path
 from typing import Any
 
@@ -22,12 +24,76 @@ from .storage import app_data_dir
 
 PLATFORM_DOMAINS: list[tuple[str, str, tuple[str, ...], str]] = [
     ("douyin", "抖音", ("douyin.com", "iesdouyin.com", "bytedance.com"), "https://www.douyin.com/"),
-    ("bilibili", "B站", ("bilibili.com", "bilivideo.com"), "https://www.bilibili.com/"),
     ("youtube", "YouTube", ("youtube.com", "google.com"), "https://www.youtube.com/"),
+    ("x", "X / Twitter", ("x.com", "twitter.com", "twimg.com"), "https://x.com/home"),
+    ("tiktok", "TikTok", ("tiktok.com",), "https://www.tiktok.com/"),
+    ("bilibili", "B站", ("bilibili.com", "bilivideo.com"), "https://www.bilibili.com/"),
     ("xiaohongshu", "小红书", ("xiaohongshu.com", "xhscdn.com"), "https://www.xiaohongshu.com/"),
     ("instagram", "Instagram", ("instagram.com",), "https://www.instagram.com/"),
-    ("tiktok", "TikTok", ("tiktok.com",), "https://www.tiktok.com/"),
 ]
+
+LOGIN_COOKIE_NAMES: dict[str, tuple[str, ...]] = {
+    "x": ("auth_token", "twid"),
+    "youtube": ("LOGIN_INFO", "SAPISID", "__Secure-3PSID", "SID"),
+    "douyin": ("sessionid", "sessionid_ss", "passport_csrf_token", "s_v_web_id"),
+    "tiktok": ("sessionid", "sessionid_ss", "sid_tt"),
+    "bilibili": ("SESSDATA", "bili_jct"),
+    "xiaohongshu": ("web_session", "a1"),
+    "instagram": ("sessionid", "ds_user_id"),
+}
+
+BROWSER_DISPLAY_NAMES: dict[str, str] = {
+    "chrome": "Google Chrome",
+    "edge": "系统 Edge",
+    "firefox": "Firefox",
+    "brave": "Brave",
+    "vivaldi": "Vivaldi",
+    "opera": "Opera",
+    "chromium": "Chromium",
+}
+
+
+def detect_site_from_url(url: str) -> dict[str, str]:
+    """Identify the platform display label & recommended login URL for any video link."""
+    raw = (url or "").strip()
+    host = ""
+    try:
+        host = (urllib.parse.urlparse(raw).hostname or "").lower().lstrip("www.")
+    except Exception:
+        host = ""
+    if host in ("youtu.be",) or host.endswith(".youtu.be"):
+        return {"key": "youtube", "label": "YouTube", "login_url": raw or "https://www.youtube.com/"}
+    if host in ("t.co", "fxtwitter.com", "vxtwitter.com", "fixupx.com"):
+        return {"key": "x", "label": "X / Twitter", "login_url": "https://x.com/home"}
+    if host in ("b23.tv",):
+        return {"key": "bilibili", "label": "B站", "login_url": "https://www.bilibili.com/"}
+    if host in ("xhslink.com",):
+        return {"key": "xiaohongshu", "label": "小红书", "login_url": "https://www.xiaohongshu.com/"}
+    for key, label, suffixes, home_url in PLATFORM_DOMAINS:
+        if host and any(host == suf or host.endswith("." + suf) for suf in suffixes):
+            return {"key": key, "label": label, "login_url": raw if raw.startswith(("http://", "https://")) else home_url}
+    return {
+        "key": "custom",
+        "label": host or "目标网站",
+        "login_url": raw if raw.startswith(("http://", "https://")) else "https://www.douyin.com/",
+    }
+
+
+def detect_installed_browsers() -> list[str]:
+    """Quickly detect which desktop browsers have a local profile folder (read-only check)."""
+    if sys.platform != "win32":
+        return ["chrome", "firefox", "edge", "brave"]
+    local = Path(os.environ.get("LOCALAPPDATA") or (Path.home() / "AppData" / "Local"))
+    roaming = Path(os.environ.get("APPDATA") or (Path.home() / "AppData" / "Roaming"))
+    checks = [
+        ("chrome", local / "Google" / "Chrome" / "User Data"),
+        ("edge", local / "Microsoft" / "Edge" / "User Data"),
+        ("firefox", roaming / "Mozilla" / "Firefox" / "Profiles"),
+        ("brave", local / "BraveSoftware" / "Brave-Browser" / "User Data"),
+        ("vivaldi", local / "Vivaldi" / "User Data"),
+        ("opera", roaming / "Opera Software" / "Opera Stable"),
+    ]
+    return [name for name, path in checks if path.exists()]
 
 
 def edge_cookies_path() -> Path:
@@ -129,18 +195,32 @@ def compute_cookie_summary(
             ck for ck in cookies.values()
             if any(ck.domain.lower().lstrip(".").endswith(suf) for suf in suffixes)
         ]
-        has_douyin_fresh = (
-            key == "douyin"
-            and any(ck.name in ("s_v_web_id", "sessionid", "sessionid_ss", "ttwid") for ck in matched)
-        )
-        has_douyin_sv = key == "douyin" and any(ck.name == "s_v_web_id" for ck in matched)
+        login_names = LOGIN_COOKIE_NAMES.get(key, ())
+        has_login = any(ck.name in login_names and bool(ck.value) for ck in matched)
+        if key == "douyin":
+            has_fresh = has_login or any(ck.name == "ttwid" for ck in matched)
+            ready = has_fresh or len(matched) >= 6
+            status_label = f"已就绪 · {len(matched)} 条" if ready else (f"已同步 · {len(matched)} 条" if matched else "未同步")
+        elif key == "x":
+            ready = has_login
+            status_label = f"已登录 · {len(matched)} 条" if has_login else (f"仅访客 · {len(matched)} 条（建议登录）" if matched else "未同步（点击登录）")
+        else:
+            ready = has_login or len(matched) > 0
+            if has_login:
+                status_label = f"已登录 · {len(matched)} 条"
+            elif matched:
+                status_label = f"已同步 · {len(matched)} 条"
+            else:
+                status_label = "未同步"
         platforms.append({
             "key": key,
             "label": label,
             "url": home_url,
             "count": len(matched),
-            "ready": (len(matched) > 0) if key != "douyin" else (has_douyin_sv or len(matched) >= 6),
-            "has_token": has_douyin_fresh if key == "douyin" else len(matched) > 0,
+            "ready": ready,
+            "has_login": has_login,
+            "has_token": has_login or (len(matched) > 0 if key != "x" else False),
+            "status_label": status_label,
         })
 
     return {
@@ -304,32 +384,37 @@ def sync_from_webview2(window: Any) -> dict[str, Any]:
     return summary
 
 
-def sync_from_system_edge() -> dict[str, Any]:
-    """Attempt official yt-dlp Edge cookie extraction (works when desktop Edge is closed & DPAPI-readable)."""
+def sync_from_system_browser(browser: str = "edge") -> dict[str, Any]:
+    """Attempt official yt-dlp cookie extraction for a desktop browser and merge into unified vault."""
     import yt_dlp.cookies as ydl_cookies
 
+    br = (browser or "edge").strip().lower()
+    disp = BROWSER_DISPLAY_NAMES.get(br, br)
     try:
-        jar = ydl_cookies.extract_cookies_from_browser("edge")
+        jar = ydl_cookies.extract_cookies_from_browser(br)
         cookies = list(jar)
         if not cookies:
             return {
                 "ok": False,
                 "reason": "empty",
-                "error": "未从系统 Edge 读取到可解密的 Cookie（新版 Edge 127+ 默认启用了 Windows App-Bound 加密保护）。请使用下方「打开内置 Edge 同步」功能，同款 Edge 内核无需关闭浏览器即可自动同步保存。",
+                "error": f"未从 {disp} 读取到可解密的 Cookie（新版 Chrome / Edge 127+ 默认启用了 Windows App-Bound 加密保护）。建议直接点上方对应网站用「内置窗口登录」，无需关闭外部浏览器即可自动同步保存。",
                 "summary": compute_cookie_summary(),
             }
-        summary = merge_and_save_cookies(cookies, source="系统 Edge 浏览器")
+        summary = merge_and_save_cookies(cookies, source=f"{disp} 浏览器")
         summary["ok"] = True
+        summary["browser"] = br
         return summary
     except Exception as e:
         msg = str(e)
         low = msg.lower()
         if "could not copy" in low or "locked" in low or "permission" in low:
-            hint = "系统 Edge 正在运行并锁定了 Cookie 数据库文件。你可以先彻底关闭系统 Edge 后重试，或者直接点下方「打开内置 Edge 同步」（无需关闭外部 Edge，随时自动同步保存）。"
-        elif "dpapi" in low or "decrypt" in low or "v20" in low:
-            hint = "新版系统 Edge 启用了 Windows App-Bound 加密机制，外部程序无法直接解密其数据库。请直接点击下方「打开内置 Edge 同步」登录/浏览目标站点，即可稳定自动同步并长期保存。"
+            hint = f"{disp} 正在运行并锁定了 Cookie 数据库。你可以先彻底关闭 {disp} 后再点「读取并合并」，或者直接点击上方平台使用「内置窗口登录」（无需关闭 {disp}，随时自动保存）。"
+        elif "dpapi" in low or "decrypt" in low or "v20" in low or "app-bound" in low:
+            hint = f"新版 {disp} 启用了 Windows App-Bound 加密，外部程序无法直接解密其数据库。请直接点击上方平台使用「内置窗口登录」，或通过浏览器扩展导出 Netscape 格式 cookies.txt 后点击下方「导入 cookies.txt 合并」。"
+        elif "could not find" in low or "not exist" in low:
+            hint = f"本机未检测到 {disp} 的用户配置目录，请确认是否已安装并登录过 {disp}。"
         else:
-            hint = f"无法直接读取系统 Edge：{msg}"
+            hint = f"无法直接读取 {disp}：{msg}"
         return {
             "ok": False,
             "reason": "locked_or_encrypted",
@@ -337,6 +422,10 @@ def sync_from_system_edge() -> dict[str, Any]:
             "raw_error": msg,
             "summary": compute_cookie_summary(),
         }
+
+
+def sync_from_system_edge() -> dict[str, Any]:
+    return sync_from_system_browser("edge")
 
 
 def import_netscape_file(src_path: str) -> dict[str, Any]:

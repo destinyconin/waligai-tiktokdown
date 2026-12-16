@@ -5,7 +5,10 @@
   const URL_RE = /https?:\/\/[^\s<>"'）】》\]]+/gi;
 
   const state = {
-    env: { ytdlp_version: "", ffmpeg_ok: true, ffmpeg_path: "", version: "1.2.2" },
+    env: { ytdlp_version: "", ffmpeg_ok: true, ffmpeg_path: "", js_runtime_ok: true, version: "1.3.0" },
+    tools: null,
+    toolsInstall: { active: false, jobId: "", pendingContinue: null },
+    installedBrowsers: [],
     settings: {},
     hardware: null,
     runtimeSummary: null,
@@ -32,6 +35,8 @@
     logs: [],
     edgeCookies: null,
     lastFailedUrl: "",
+    lastFailedLoginUrl: "",
+    parsedCookieSource: "",
     activeTab: "download",
     activeQueueTab: "queue",
     errorModalText: "",
@@ -835,6 +840,15 @@
   window.__appSetFooter = setFooterStatus;
   window.__appSetIdleFooter = setIdleFooter;
   window.__appSwitchTab = switchTab;
+  window.__openToolsModal = (opts) => openToolsModal(opts || {});
+  window.__ensureFfmpegReady = (reason, onContinue) => {
+    if (state.env.ffmpeg_ok) {
+      if (typeof onContinue === "function") onContinue();
+      return true;
+    }
+    openToolsModal({ reason: reason || "当前功能需要 FFmpeg 音视频引擎，建议点击下方一键下载安装（免配置，约 88 MB）。", onContinue: onContinue || null });
+    return false;
+  };
 
   function loadUrlAndParse(url) {
     switchTab("download");
@@ -877,7 +891,7 @@
     }
   }
 
-  async function doParse() {
+  async function doParse(preferredCookieSource = "") {
     if (!api()) return;
     const raw = $("url-input").value.trim();
     const urls = extractUrls(raw);
@@ -887,11 +901,12 @@
       return;
     }
     state.parsing = true;
+    state.parsedCookieSource = "";
     $("btn-parse").disabled = true;
     $("btn-parse-text").textContent = "解析中...";
     setFooterStatus({ text: "正在提取视频元数据...", percent: 12, busy: true });
 
-    const r = await api().parse_url(raw);
+    const r = await api().parse_url(raw, preferredCookieSource || "");
     if (!r.ok) {
       state.parsing = false;
       $("btn-parse").disabled = false;
@@ -901,9 +916,28 @@
     }
   }
 
-  async function doDownload() {
+  async function doDownload(skipFfmpegCheck = false) {
     if (!api()) return;
     const fmt = state.selectedFormat || (state.formats.video && state.formats.video[0]) || null;
+    if (!skipFfmpegCheck && !state.env.ffmpeg_ok) {
+      const s = state.settings;
+      const isAudio = fmt && fmt.kind === "audio";
+      const needsMergeOrConv = !isAudio && ((s.container || "mp4") !== "auto" || (fmt && String(fmt.spec || "").includes("+")));
+      const needsPost = !!(s.video_mirror || s.phash_shift || s.write_subs || s.translate_subs);
+      if (isAudio || needsMergeOrConv || needsPost) {
+        const reasons = [];
+        if (isAudio) reasons.push("提取纯音频");
+        if (needsMergeOrConv) reasons.push("合并高清音视频 / 转换手机视频格式");
+        if (s.video_mirror) reasons.push("镜像");
+        if (s.phash_shift) reasons.push("改哈希");
+        if (s.write_subs || s.translate_subs) reasons.push("字幕生成与烧录");
+        openToolsModal({
+          reason: `当前电脑尚未安装 FFmpeg，无法执行「${reasons.join("、")}」（YouTube 1080P/4K 也可能只能降级为低清）。建议先一键安装（约 88 MB，免配置）。`,
+          onContinue: () => doDownload(true),
+        });
+        return;
+      }
+    }
 
     // Case 1: Parsed playlist with checkboxes
     if (state.parsed && state.parsed.is_playlist) {
@@ -926,7 +960,7 @@
           thumb_path: state.parsed.thumb_path || "",
         }));
       const container = state.settings.container || "mp4";
-      const r = await api().start_download({ items, format: fmt, single_item: true, container });
+      const r = await api().start_download({ items, format: fmt, single_item: true, container, cookie_source: state.parsedCookieSource || "" });
       if (r.ok) {
         switchQueueTab("queue");
         toast(`已将 ${r.count} 个视频加入下载队列`);
@@ -951,7 +985,7 @@
           thumb_path: state.parsed.thumb_path || "",
           size_text: (fmt && fmt.meta) || state.parsed.size_text || "",
         };
-        const r = await api().start_download({ items: [item], format: fmt, single_item: false, container: state.settings.container || "mp4" });
+        const r = await api().start_download({ items: [item], format: fmt, single_item: false, container: state.settings.container || "mp4", cookie_source: state.parsedCookieSource || "" });
         if (r.ok) {
           switchQueueTab("queue");
           toast("已加入下载队列");
@@ -968,7 +1002,7 @@
       return;
     }
     const items = urls.map((u) => ({ url: u, title: u }));
-    const r = await api().start_download({ items, format: fmt, single_item: false, container: state.settings.container || "mp4" });
+    const r = await api().start_download({ items, format: fmt, single_item: false, container: state.settings.container || "mp4", cookie_source: "" });
     if (r.ok) {
       switchQueueTab("queue");
       toast(r.count > 1 ? `已批量加入 ${r.count} 个任务` : "已加入下载队列");
@@ -1083,15 +1117,14 @@
     $("set-embed-meta").checked = !!s.embed_metadata;
     $("set-sponsorblock").checked = !!s.sponsorblock;
 
-    $("set-cookies-browser").value = s.cookies_browser || "";
-    $("set-cookies-file").value = s.cookies_file || "";
-    $("set-auto-edge").checked = s.auto_sync_edge_cookies !== false;
     $("set-proxy").value = s.proxy || "";
     $("set-rate-limit").value = s.rate_limit || "";
     $("set-fragments").value = s.concurrent_fragments || 4;
     $("set-retries").value = s.retries ?? 10;
     $("set-ffmpeg").value = s.ffmpeg_location || "";
     $("set-extra-args").value = s.extra_args || "";
+    renderToolsUi();
+    renderEdgeCookies();
 
     $("settings-env-sub").textContent = `TikTok Down v${state.env.version} · yt-dlp ${state.env.ytdlp_version} · ${
       state.env.ffmpeg_ok ? "FFmpeg 已就绪" : "未检测到 FFmpeg"
@@ -1153,9 +1186,6 @@
       embed_metadata: $("set-embed-meta").checked,
       embed_chapters: $("set-embed-meta").checked,
       sponsorblock: $("set-sponsorblock").checked,
-      cookies_browser: $("set-cookies-browser").value,
-      cookies_file: $("set-cookies-file").value.trim(),
-      auto_sync_edge_cookies: $("set-auto-edge").checked,
       proxy: $("set-proxy").value.trim(),
       rate_limit: $("set-rate-limit").value.trim(),
       concurrent_fragments: Number($("set-fragments").value) || 4,
@@ -1169,6 +1199,7 @@
       state.defaultFormats = r.default_formats;
       state.env.ffmpeg_ok = r.ffmpeg_ok;
       state.env.ffmpeg_path = r.ffmpeg_path;
+      if (r.tools) applyToolsPayload(r.tools);
       applyAiPayload(r);
       updateDiskUi(r.disk);
       syncQuickSubBar();
@@ -1624,21 +1655,45 @@
     if (toggle) toggle.checked = enabled;
 
     const grid = $("edge-platform-grid");
+    const priSel = $("ck-primary-source");
+    if (priSel) priSel.value = browserKey || "";
+    const fbCb = $("ck-auto-fallback");
+    if (fbCb) fbCb.checked = state.settings.cookies_auto_fallback !== false;
+    const cfInp = $("ck-custom-file");
+    if (cfInp) cfInp.value = cookiesFile || "";
+    const cfClr = $("btn-ck-clear-file");
+    if (cfClr) cfClr.hidden = !cookiesFile;
+
+    if (setDesc) {
+      const fbTxt = state.settings.cookies_auto_fallback !== false ? " · 已开启失败自动切换其他浏览器" : " · 仅用单一来源";
+      if (browserInfo) {
+        setDesc.textContent = `首选：${browserInfo.full}（内置已存 ${ec.total || 0} 条）${fbTxt}`;
+      } else if (cookiesFile) {
+        setDesc.textContent = `首选：自定义 cookies.txt 文件（内置已存 ${ec.total || 0} 条）${fbTxt}`;
+      } else {
+        setDesc.textContent = `首选：内置统一同步库（已存 ${ec.total || 0} 条）${fbTxt}`;
+      }
+    }
+
     if (grid && ec.platforms) {
       grid.innerHTML = ec.platforms
         .map((p) => {
-          const statText = p.count > 0 ? `已同步 ${p.count} 条` : "未同步";
-          const okCls = p.count > 0 ? " ok" : "";
+          const statText = p.status_label || (p.count > 0 ? `已同步 ${p.count} 条` : "未同步");
+          const isOk = !!p.ready;
+          const isWarn = !isOk && p.count > 0;
+          const dotCls = isOk ? " synced" : isWarn ? " warn" : "";
+          const statCls = isOk ? " ok" : isWarn ? " warn" : "";
+          const btnTxt = isOk ? "刷新/切换" : "打开登录";
           return `
             <div class="edge-site-card">
               <div class="edge-site-info">
                 <div class="edge-site-name">
-                  <span class="edge-dot${p.count > 0 ? " synced" : ""}"></span>
+                  <span class="edge-dot${dotCls}"></span>
                   <span>${esc(p.label)}</span>
                 </div>
-                <div class="edge-site-stat${okCls}">${statText}</div>
+                <div class="edge-site-stat${statCls}">${esc(statText)}</div>
               </div>
-              <button class="neu-btn xs-btn" data-edge-url="${esc(p.url)}">打开 Edge 同步</button>
+              <button class="neu-btn xs-btn" data-edge-url="${esc(p.url)}">${btnTxt}</button>
             </div>
           `;
         })
@@ -1650,11 +1705,198 @@
           $("edge-alert-box").hidden = true;
           const r = await api().open_edge_sync_window(url, state.lastFailedUrl || "");
           if (r && r.ok) {
-            toast("已打开内置 Edge 窗口，加载或登录后关闭即可自动保存");
+            toast("已打开内置窗口：登录或刷新看到视频后，直接关闭窗口即可自动保存！");
           }
         });
       });
     }
+  }
+
+  // ------------------------------------------------------------------ environment & tools one-click installer
+  function applyToolsPayload(tools) {
+    if (!tools) return;
+    state.tools = tools;
+    state.env.ffmpeg_ok = !!tools.ffmpeg_ok;
+    state.env.ffmpeg_path = tools.ffmpeg_path || "";
+    state.env.js_runtime_ok = !!tools.js_runtime_ok;
+    renderToolsUi();
+    setIdleFooter();
+  }
+
+  function renderToolsUi() {
+    const t = state.tools;
+    const fBtn = $("btn-footer-tools");
+    const sDesc = $("set-tools-status-desc");
+    if (t) {
+      if (fBtn) {
+        if (!t.ffmpeg_ok) {
+          fBtn.textContent = "缺少 FFmpeg · 一键安装";
+          fBtn.hidden = false;
+        } else if (!t.js_runtime_ok) {
+          fBtn.textContent = "缺少 Deno · 一键安装";
+          fBtn.hidden = false;
+        } else {
+          fBtn.hidden = true;
+        }
+      }
+      if (sDesc) {
+        const ffTxt = t.ffmpeg_ok ? "FFmpeg 已就绪" : "⚠ 缺少 FFmpeg";
+        const jsTxt = t.js_runtime_ok ? `JS 运行时 (${t.js_runtime_label || "已就绪"})` : "⚠ 缺少 Deno/Node.js（影响 YouTube 高清）";
+        const uvTxt = t.uv_ok ? "uv 已就绪" : "uv 按需安装";
+        sDesc.textContent = `${ffTxt} · ${jsTxt} · ${uvTxt}`;
+      }
+    }
+
+    const list = $("tools-list");
+    if (!list || !t || !t.items) return;
+    list.innerHTML = t.items
+      .map((it) => {
+        const ready = !!it.ready;
+        const isReqMissing = !ready && it.level === "required";
+        const badgeCls = ready ? "ok" : it.level === "optional" ? "" : "warn";
+        const verStr = it.version ? ` v${it.version}` : "";
+        const statusTxt = ready ? `${it.source_label}${verStr}` : `未安装 · 约 ${it.size_mb} MB`;
+        const levelCls = it.level === "required" ? "warn" : "";
+        const acts = [];
+        if (ready) {
+          acts.push(`<span class="ai-hw-chip ok">✓ 已就绪</span>`);
+          if (it.managed) {
+            acts.push(`<button type="button" class="text-pill-btn" data-tool-uninst="${esc(it.id)}" ${state.toolsInstall.active ? "disabled" : ""}>卸载便携版</button>`);
+          }
+        } else {
+          const btnCls = it.level === "required" ? "cta-primary-btn xs-cta" : "neu-btn xs-btn";
+          acts.push(`<button type="button" class="${btnCls}" data-tool-inst="${esc(it.id)}" ${state.toolsInstall.active ? "disabled" : ""}>一键安装 (~${it.size_mb}MB)</button>`);
+          if (it.id === "ffmpeg") {
+            acts.push(`<button type="button" class="text-pill-btn" id="btn-tools-pick-ff" ${state.toolsInstall.active ? "disabled" : ""}>手动指定路径</button>`);
+          }
+        }
+        return `
+          <div class="tool-card${isReqMissing ? " missing-req" : ""}">
+            <div class="tool-info">
+              <div class="tool-title-row">
+                <span>${esc(it.name)}</span>
+                <span class="ai-hw-chip ${levelCls}">${esc(it.level_label)}</span>
+                <span class="ai-hw-chip ${badgeCls}">${esc(statusTxt)}</span>
+              </div>
+              <div class="tool-desc">${esc(it.desc)}</div>
+              <div class="tool-feats"><strong>关联功能：</strong>${esc(it.features)}</div>
+            </div>
+            <div class="tool-acts">${acts.join("")}</div>
+          </div>`;
+      })
+      .join("");
+
+    list.querySelectorAll("[data-tool-inst]").forEach((b) => {
+      b.addEventListener("click", () => startToolInstall(b.dataset.toolInst));
+    });
+    list.querySelectorAll("[data-tool-uninst]").forEach((b) => {
+      b.addEventListener("click", async () => {
+        if (!api()) return;
+        const r = await api().uninstall_tool(b.dataset.toolUninst);
+        if (r && r.ok) {
+          applyToolsPayload(r.tools);
+          toast("已卸载便携版组件");
+        }
+      });
+    });
+    const pickFf = $("btn-tools-pick-ff");
+    if (pickFf) {
+      pickFf.addEventListener("click", async () => {
+        if (!api()) return;
+        const r = await api().choose_file("ffmpeg");
+        if (r && r.ok && r.path) {
+          const sr = await api().save_settings({ ffmpeg_location: r.path });
+          if (sr && sr.ok) {
+            state.settings = sr.settings;
+            applyToolsPayload(sr.tools);
+            toast("已指定 FFmpeg 路径并生效");
+          }
+        }
+      });
+    }
+
+    const instAll = $("btn-tools-install-all");
+    const doneBtn = $("btn-tools-done");
+    if (instAll && doneBtn && !state.toolsInstall.active) {
+      const missingCount = (t.missing_core || []).length;
+      instAll.hidden = missingCount === 0;
+      doneBtn.hidden = missingCount > 0;
+      instAll.textContent = missingCount > 1 ? `一键安装全部缺失组件 (${missingCount})` : "立即一键安装缺失组件";
+    }
+  }
+
+  function renderToolSteps(stages, activeIdx, allDone) {
+    const el = $("tools-steps-list");
+    if (!el) return;
+    el.innerHTML = (stages || [])
+      .map((st, idx) => {
+        const cls = allDone || idx < activeIdx ? "done" : idx === activeIdx ? "active" : "";
+        const icon = allDone || idx < activeIdx ? "✓" : idx + 1;
+        return `<div class="dep-step-item ${cls}"><span class="dep-step-dot">${icon}</span><span>${esc(st)}</span></div>`;
+      })
+      .join("");
+  }
+
+  function openToolsModal({ reason = "", onContinue = null } = {}) {
+    state.toolsInstall.pendingContinue = typeof onContinue === "function" ? onContinue : null;
+    const rb = $("tools-reason-banner");
+    if (rb) {
+      rb.textContent = reason || "";
+      rb.hidden = !reason;
+    }
+    const cb = $("tools-dismiss-cb");
+    if (cb) cb.checked = !!state.settings.dismissed_tools_prompt;
+    const ms = $("tools-mirror-sel");
+    if (ms) ms.value = state.settings.ai_mirror || "auto";
+    $("btn-tools-continue").hidden = !state.toolsInstall.pendingContinue || state.toolsInstall.active;
+    if (!state.toolsInstall.active) {
+      $("tools-progress-card").hidden = true;
+      $("tools-done-banner").hidden = true;
+      $("tools-err-banner").hidden = true;
+      $("btn-tools-abort").hidden = true;
+    }
+    renderToolsUi();
+    $("tools-modal").hidden = false;
+  }
+
+  function closeToolsModal() {
+    if (state.toolsInstall.active) {
+      toast("正在安装组件，如需关闭请先点击「取消安装」");
+      return;
+    }
+    $("tools-modal").hidden = true;
+  }
+
+  async function startToolInstall(toolId) {
+    if (!api() || state.toolsInstall.active) return;
+    const mirror = $("tools-mirror-sel") ? $("tools-mirror-sel").value : "auto";
+    state.toolsInstall.active = true;
+    $("tools-progress-card").hidden = false;
+    $("tools-done-banner").hidden = true;
+    $("tools-err-banner").hidden = true;
+    $("tools-prog-fill").style.width = "3%";
+    $("tools-prog-pct").textContent = "3%";
+    $("tools-prog-msg").textContent = "正在启动一键下载安装...";
+    $("tools-prog-stats").textContent = "";
+    $("btn-tools-install-all").hidden = true;
+    $("btn-tools-done").hidden = true;
+    $("btn-tools-continue").hidden = true;
+    $("btn-tools-refresh").disabled = true;
+    $("btn-tools-abort").hidden = false;
+    $("btn-tools-abort").disabled = false;
+    renderToolsUi();
+
+    const r = await api().start_tool_install(toolId, mirror);
+    if (!r || !r.ok) {
+      state.toolsInstall.active = false;
+      $("btn-tools-abort").hidden = true;
+      $("btn-tools-refresh").disabled = false;
+      $("tools-err-banner").textContent = (r && r.error) || "启动安装失败";
+      $("tools-err-banner").hidden = false;
+      renderToolsUi();
+      return;
+    }
+    state.toolsInstall.jobId = r.job_id || "";
   }
 
   function openEdgeSyncModal(alertMsg = "") {
@@ -1824,14 +2066,63 @@
     if (window.TikTokDownStudio && window.TikTokDownStudio.handleEvent(name, payload)) {
       return;
     }
+    if (name === "tool_install_progress" && payload) {
+      const pct = Math.max(0, Math.min(100, Number(payload.percent || 0)));
+      $("tools-prog-fill").style.width = `${pct}%`;
+      $("tools-prog-pct").textContent = `${pct}%`;
+      $("tools-prog-msg").textContent = payload.message || "安装中...";
+      if (payload.stages) renderToolSteps(payload.stages, Number(payload.stage_index || 0), pct >= 100);
+      if (payload.total_mb > 0) {
+        const spd = payload.speed_mbps > 0 ? ` · ${payload.speed_mbps} MB/s` : "";
+        $("tools-prog-stats").textContent = `${payload.downloaded_mb} / ${payload.total_mb} MB${spd}`;
+      }
+      setFooterStatus({ text: payload.message || "正在安装运行组件...", percent: pct, busy: true });
+      return;
+    }
+    if (name === "tool_install_done" && payload) {
+      state.toolsInstall.active = false;
+      $("btn-tools-abort").hidden = true;
+      $("btn-tools-refresh").disabled = false;
+      if (payload.settings) state.settings = payload.settings;
+      if (payload.tools) applyToolsPayload(payload.tools);
+      if (payload.ok) {
+        $("tools-prog-fill").style.width = "100%";
+        $("tools-prog-pct").textContent = "100%";
+        $("tools-prog-msg").textContent = "安装完成，无需重启立即生效！";
+        $("tools-done-banner").textContent = "运行组件已安装并校验通过，现在可以正常使用全部功能！";
+        $("tools-done-banner").hidden = false;
+        $("tools-reason-banner").hidden = true;
+        toast("运行组件一键安装完成，已立即生效！");
+        if (state.env.ffmpeg_ok && typeof state.toolsInstall.pendingContinue === "function") {
+          const cont = state.toolsInstall.pendingContinue;
+          state.toolsInstall.pendingContinue = null;
+          $("btn-tools-continue").hidden = true;
+          setTimeout(() => {
+            $("tools-modal").hidden = true;
+            cont();
+          }, 600);
+        }
+      } else {
+        $("tools-err-banner").textContent = payload.cancelled ? "已取消安装" : (payload.error || "安装失败");
+        $("tools-err-banner").hidden = false;
+        $("btn-tools-continue").hidden = !state.toolsInstall.pendingContinue;
+      }
+      renderToolsUi();
+      return;
+    }
     if (name === "parse_progress") {
       if (!state.parsing) return;
       setFooterStatus({ text: payload.message || "正在解析...", percent: payload.percent, busy: true });
     } else if (name === "parse_done") {
       state.parsing = false;
       state.lastFailedUrl = "";
+      state.lastFailedLoginUrl = "";
+      state.parsedCookieSource = payload.cookies_source_used || "";
       $("btn-parse").disabled = false;
       $("btn-parse-text").textContent = "解析视频信息";
+      if (payload.cookies_fallback_used && payload.cookies_source_label) {
+        toast(`已自动切换为 ${payload.cookies_source_label} 解析成功！`);
+      }
       setFooterStatus({ text: "解析完成，请选择格式下载", percent: 100 });
       setTimeout(() => {
         if (!state.parsing) setIdleFooter();
@@ -1840,12 +2131,26 @@
     } else if (name === "parse_error") {
       state.parsing = false;
       state.lastFailedUrl = payload.url || "";
+      state.lastFailedLoginUrl = payload.site_login_url || payload.url || "";
       $("btn-parse").disabled = false;
       $("btn-parse-text").textContent = "解析视频信息";
       state.parsed = null;
       showPreviewSection("error");
-      $("btn-err-sync-edge").hidden = !payload.needs_cookies;
-      $("preview-err-hint").textContent = payload.hint || "请检查链接是否可访问，或在设置中配置代理 / 浏览器 Cookies。";
+      const syncBtn = $("btn-err-sync-edge");
+      const openCkBtn = $("btn-err-open-cookies");
+      const toolBtn = $("btn-err-install-tools");
+      const showCk = !!payload.needs_cookies;
+      if (syncBtn) {
+        syncBtn.hidden = !showCk;
+        const lbl = payload.site_label || "目标网站";
+        syncBtn.textContent = `去登录 / 同步 ${lbl}`;
+      }
+      if (openCkBtn) openCkBtn.hidden = !showCk;
+      if (toolBtn) {
+        toolBtn.hidden = !(payload.needs_ffmpeg || payload.needs_js_runtime);
+        toolBtn.textContent = payload.needs_ffmpeg ? "一键安装 FFmpeg" : "一键安装 Deno";
+      }
+      $("preview-err-hint").textContent = payload.hint || "请检查链接是否可访问，或点击上方「Cookies」登录同步 / 检查代理设置。";
       $("preview-err-raw").textContent = payload.error || "";
       setIdleFooter();
     } else if (name === "edge_cookies_updated") {
@@ -1857,15 +2162,15 @@
         renderEdgeCookies();
       }
       if (payload && payload.auto_retry_url) {
-        toast("Edge Cookies 已自动保存，正在重新解析链接...");
+        toast("Cookies 已自动保存，正在优先使用新登录态重新解析...");
         $("edge-modal").hidden = true;
         if (!$("url-input").value.trim()) {
           $("url-input").value = payload.auto_retry_url;
           onUrlInputChange();
         }
-        doParse();
+        doParse("builtin");
       } else if (payload && payload.summary && payload.summary.total > 0) {
-        toast(`已自动同步保存 ${payload.summary.total} 条 Edge Cookies`);
+        toast(`已自动同步保存 ${payload.summary.total} 条 Cookies`);
       }
     } else if (name === "ytdlp_update_status") {
       state.updateInfo = payload;
@@ -1982,20 +2287,61 @@
     });
 
     $("btn-paste").addEventListener("click", doPaste);
-    $("btn-parse").addEventListener("click", doParse);
-    $("btn-download").addEventListener("click", doDownload);
+    $("btn-parse").addEventListener("click", () => doParse());
+    $("btn-download").addEventListener("click", () => doDownload());
     $("btn-raw-formats").addEventListener("click", openRawFormatsModal);
     $("btn-err-settings").addEventListener("click", () => openSettings("network"));
+    $("btn-err-open-cookies").addEventListener("click", () => openEdgeSyncModal());
+    $("btn-err-install-tools").addEventListener("click", () => openToolsModal({ reason: "检测到缺少运行组件，一键安装后无需重启即可重新解析。" }));
     $("btn-err-sync-edge").addEventListener("click", async () => {
       if (!api()) return;
-      const target = state.lastFailedUrl || extractUrls($("url-input").value)[0] || "https://www.douyin.com/";
-      const r = await api().open_edge_sync_window(target, target);
+      const loginUrl = state.lastFailedLoginUrl || state.lastFailedUrl || extractUrls($("url-input").value)[0] || "https://www.douyin.com/";
+      const retryUrl = state.lastFailedUrl || extractUrls($("url-input").value)[0] || loginUrl;
+      const r = await api().open_edge_sync_window(loginUrl, retryUrl);
       if (r && r.ok) {
-        toast("请在弹出的内置 Edge 窗口等待页面加载或完成验证，关闭窗口后将自动保存 Cookies 并重新解析");
+        toast("请在弹出的窗口登录或刷新看到视频，直接关闭窗口即自动保存并重试！");
       }
     });
 
-    // Edge Cookies Auto-Sync Center
+    // Tools One-Click Installer Modal
+    $("btn-footer-tools").addEventListener("click", () => openToolsModal());
+    $("btn-settings-open-tools").addEventListener("click", () => {
+      $("settings-modal").hidden = true;
+      openToolsModal();
+    });
+    $("btn-ai-open-tools").addEventListener("click", () => {
+      $("settings-modal").hidden = true;
+      openToolsModal();
+    });
+    $("btn-close-tools").addEventListener("click", closeToolsModal);
+    $("btn-tools-done").addEventListener("click", closeToolsModal);
+    $("btn-tools-continue").addEventListener("click", () => {
+      const fn = state.toolsInstall.pendingContinue;
+      state.toolsInstall.pendingContinue = null;
+      $("tools-modal").hidden = true;
+      if (typeof fn === "function") fn();
+    });
+    $("btn-tools-install-all").addEventListener("click", () => startToolInstall("all_missing"));
+    $("btn-tools-abort").addEventListener("click", async () => {
+      if (!api() || !state.toolsInstall.jobId) return;
+      $("btn-tools-abort").disabled = true;
+      await api().cancel_tool_install(state.toolsInstall.jobId);
+    });
+    $("btn-tools-refresh").addEventListener("click", async () => {
+      if (!api()) return;
+      const r = await api().get_tools_status();
+      if (r && r.ok) {
+        applyToolsPayload(r.tools);
+        toast("已重新检测本机运行环境");
+      }
+    });
+    $("tools-dismiss-cb").addEventListener("change", async (e) => {
+      if (!api()) return;
+      const r = await api().save_settings({ dismissed_tools_prompt: e.target.checked });
+      if (r && r.ok) state.settings = r.settings;
+    });
+
+    // Unified Cookies Center
     $("btn-open-edge-sync").addEventListener("click", () => openEdgeSyncModal());
     $("btn-settings-edge-center").addEventListener("click", () => {
       $("settings-modal").hidden = true;
@@ -2003,13 +2349,68 @@
     });
     $("btn-close-edge").addEventListener("click", () => ($("edge-modal").hidden = true));
     $("btn-done-edge").addEventListener("click", () => ($("edge-modal").hidden = true));
+    $("ck-primary-source").addEventListener("change", async (e) => {
+      if (!api()) return;
+      const val = e.target.value || "";
+      const r = await api().save_settings({ cookies_browser: val, cookies_file: val ? "" : state.settings.cookies_file });
+      if (r && r.ok) {
+        state.settings = r.settings;
+        renderEdgeCookies();
+        const bInfo = COOKIE_BROWSER_LABELS[val];
+        toast(val ? `首选 Cookies 已切换为 ${bInfo ? bInfo.full : val}` : "首选 Cookies 已切换为内置统一同步库");
+      }
+    });
+    $("ck-auto-fallback").addEventListener("change", async (e) => {
+      if (!api()) return;
+      const r = await api().save_settings({ cookies_auto_fallback: e.target.checked });
+      if (r && r.ok) {
+        state.settings = r.settings;
+        renderEdgeCookies();
+        toast(e.target.checked ? "已开启：解析/下载受限时自动切换其他浏览器 Cookies" : "已关闭自动切换（仅使用单一来源）");
+      }
+    });
+    $("btn-ck-pick-file").addEventListener("click", async () => {
+      if (!api()) return;
+      const r = await api().choose_file("cookies");
+      if (r && r.ok && r.path) {
+        const sr = await api().save_settings({ cookies_file: r.path, cookies_browser: "" });
+        if (sr && sr.ok) {
+          state.settings = sr.settings;
+          renderEdgeCookies();
+          toast("已启用自定义 cookies.txt 文件");
+        }
+      }
+    });
+    $("btn-ck-clear-file").addEventListener("click", async () => {
+      if (!api()) return;
+      const sr = await api().save_settings({ cookies_file: "" });
+      if (sr && sr.ok) {
+        state.settings = sr.settings;
+        renderEdgeCookies();
+        toast("已清除自定义 cookies.txt 文件");
+      }
+    });
+    $("btn-ck-open-custom").addEventListener("click", async () => {
+      if (!api()) return;
+      let u = ($("ck-custom-url").value || "").trim();
+      if (!u) {
+        toast("请先输入或粘贴目标网站地址");
+        return;
+      }
+      if (!/^https?:\/\//i.test(u)) u = "https://" + u;
+      $("edge-alert-box").hidden = true;
+      const r = await api().open_edge_sync_window(u, state.lastFailedUrl || "");
+      if (r && r.ok) {
+        toast("已打开内置窗口：登录后直接关闭即可自动保存！");
+      }
+    });
     $("btn-revert-builtin-cookies").addEventListener("click", async () => {
       if (!api()) return;
       const r = await api().save_settings({ cookies_browser: "", cookies_file: "", auto_sync_edge_cookies: true });
       if (r && r.ok) {
         state.settings = r.settings;
         renderEdgeCookies();
-        toast("已切回内置 Cookies 自动同步");
+        toast("已切回内置统一同步库");
       }
     });
     $("edge-modal-auto-toggle").addEventListener("change", async (e) => {
@@ -2018,31 +2419,33 @@
       if (r && r.ok) {
         state.settings = r.settings;
         renderEdgeCookies();
-        toast(e.target.checked ? "已开启自动同步 Edge Cookies" : "已暂停自动使用 Edge Cookies");
+        toast(e.target.checked ? "已启用内置 Cookies 同步库" : "已暂停使用内置 Cookies 同步库");
       }
     });
     $("btn-sync-system-edge").addEventListener("click", async () => {
       if (!api()) return;
+      const br = ($("ck-import-browser") && $("ck-import-browser").value) || "edge";
+      const bLabel = (COOKIE_BROWSER_LABELS[br] && COOKIE_BROWSER_LABELS[br].full) || br;
       const btn = $("btn-sync-system-edge");
       btn.disabled = true;
-      btn.textContent = "正在读取系统 Edge...";
+      btn.textContent = `正在读取 ${bLabel}...`;
       try {
-        const r = await api().sync_edge_cookies("system");
+        const r = await api().sync_edge_cookies(`browser:${br}`);
         if (r && r.ok) {
           state.edgeCookies = r;
           $("edge-alert-box").hidden = true;
           renderEdgeCookies();
-          toast(`已从系统 Edge 同步保存 ${r.total} 条 Cookies`);
+          toast(`已从 ${bLabel} 读取并合并（内置库现共 ${r.total} 条）`);
         } else {
           if (r && r.summary) state.edgeCookies = r.summary;
           renderEdgeCookies();
           const box = $("edge-alert-box");
-          box.textContent = (r && r.error) || "无法直接读取系统 Edge，请点击上方平台使用「内置 Edge 同步」。";
+          box.textContent = (r && r.error) || `无法直接读取 ${bLabel}，请点击上方平台使用「内置窗口登录」。`;
           box.hidden = false;
         }
       } finally {
         btn.disabled = false;
-        btn.textContent = "从本机系统 Edge 读取";
+        btn.textContent = "读取并合并";
       }
     });
     $("btn-import-edge-file").addEventListener("click", async () => {
@@ -2201,10 +2604,10 @@
     $("quick-phash-strength").addEventListener("change", (e) => {
       saveQuickSubs({ phash_strength: e.target.value });
     });
-    $("btn-open-phash-tool").addEventListener("click", () => openPhashModal("transform"));
+    $("btn-open-phash-tool").addEventListener("click", () => window.__ensureFfmpegReady("「pHash 工具 / 校验」需要 FFmpeg 音视频引擎来执行镜像翻转与感知哈希改写。", () => openPhashModal("transform")));
     $("btn-settings-open-phash").addEventListener("click", () => {
       $("settings-modal").hidden = true;
-      openPhashModal("transform");
+      window.__ensureFfmpegReady("「pHash 工具 / 校验」需要 FFmpeg 音视频引擎。", () => openPhashModal("transform"));
     });
 
     // pHash Modal Controls
@@ -2401,11 +2804,13 @@
       updateSubStylePreview();
     });
     $("btn-quick-local-sub").addEventListener("click", () => {
-      pickAndTranslateLocalSub(
-        $("quick-translate-lang").value,
-        $("quick-translate-mode").value,
-        $("quick-embed-mode").value,
-        $("quick-translate-subs").checked
+      window.__ensureFfmpegReady("处理本地视频/字幕（AI 语音识别与硬字幕烧录）需要 FFmpeg。", () =>
+        pickAndTranslateLocalSub(
+          $("quick-translate-lang").value,
+          $("quick-translate-mode").value,
+          $("quick-embed-mode").value,
+          $("quick-translate-subs").checked
+        )
       );
     });
     $("btn-settings-local-sub").addEventListener("click", () => {
@@ -2468,6 +2873,7 @@
       if (r.ok) {
         state.settings = r.settings;
         state.defaultFormats = r.default_formats;
+        if (r.tools) applyToolsPayload(r.tools);
         updateDiskUi(r.disk);
         syncQuickSubBar();
         renderEdgeCookies();
@@ -2488,11 +2894,6 @@
         state.settings = r.settings;
         updateDiskUi(r.disk);
       }
-    });
-    $("btn-pick-cookies").addEventListener("click", async () => {
-      if (!api()) return;
-      const r = await api().choose_file("cookies");
-      if (r.ok) $("set-cookies-file").value = r.path;
     });
     $("btn-pick-ffmpeg").addEventListener("click", async () => {
       if (!api()) return;
@@ -2609,6 +3010,9 @@
         if (e.target.id === id) $(id).hidden = true;
       });
     });
+    $("tools-modal").addEventListener("click", (e) => {
+      if (e.target.id === "tools-modal") closeToolsModal();
+    });
     document.addEventListener("keydown", (e) => {
       if (e.key === "Escape") {
         $("settings-modal").hidden = true;
@@ -2616,6 +3020,7 @@
         $("error-modal").hidden = true;
         $("edge-modal").hidden = true;
         $("phash-modal").hidden = true;
+        if (!state.toolsInstall.active) $("tools-modal").hidden = true;
         if ($("studio-media-modal")) $("studio-media-modal").hidden = true;
       }
     });
@@ -2629,7 +3034,10 @@
       ytdlp_version: data.ytdlp_version,
       ffmpeg_ok: data.ffmpeg_ok,
       ffmpeg_path: data.ffmpeg_path,
+      js_runtime_ok: data.js_runtime_ok !== false,
     };
+    state.tools = data.tools || null;
+    state.installedBrowsers = data.installed_browsers || [];
     state.settings = data.settings || {};
     state.templates = data.templates || [];
     state.videoFormats = data.video_formats || [];
@@ -2675,9 +3083,19 @@
     renderHistory();
     renderFavorites();
     renderEdgeCookies();
+    renderToolsUi();
     setIdleFooter();
     if (window.TikTokDownStudio) window.TikTokDownStudio.init(data);
     if (window.TikTokDownAvatar) window.TikTokDownAvatar.init(data);
+
+    // Friendly startup prompt when required FFmpeg is missing on a fresh PC
+    if (!state.env.ffmpeg_ok && !state.settings.dismissed_tools_prompt) {
+      setTimeout(() => {
+        openToolsModal({
+          reason: "检测到当前电脑尚未安装核心组件 FFmpeg（缺少它会导致 YouTube 高清合并、手机格式转换、字幕生成、镜像改哈希、数字人等功能不可用）。点击下方即可一键便携安装，无需配置！",
+        });
+      }, 650);
+    }
 
     // Auto-check yt-dlp updates shortly after opening
     api().trigger_startup_update_check();

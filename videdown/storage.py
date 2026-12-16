@@ -135,6 +135,7 @@ class Settings:
     cookies_browser: str = ""
     cookies_file: str = ""
     auto_sync_edge_cookies: bool = True
+    cookies_auto_fallback: bool = True
     rate_limit: str = ""
     concurrent_fragments: int = 4
     retries: int = 10
@@ -145,6 +146,7 @@ class Settings:
     auto_parse_on_paste: bool = True
     auto_check_ytdlp_update: bool = True
     auto_install_ytdlp_update: bool = True
+    dismissed_tools_prompt: bool = False
 
     @property
     def archive_path(self) -> str:
