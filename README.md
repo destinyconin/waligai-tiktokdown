@@ -2,7 +2,7 @@
 
 基于 [yt-dlp](https://github.com/yt-dlp/yt-dlp) 封装的全平台视频与音频桌面客户端（Windows · Python + Edge WebView2），采用极简浅灰新拟态（Soft UI / Neumorphism）视觉风格，**下载安装包一键安装到桌面，双击直接使用，全程无需命令行**。
 
-## 核心特性（v1.3.0）
+## 核心特性（v1.3.1）
 
 - **通用「数字人」创作工作台**（位于顶部导航栏首位，在「字幕编辑」之前）：
   - **五大顶流开源数字人全版本自由选择 + 自动弹窗一键部署**：
@@ -42,7 +42,7 @@
 
 ## 下载与安装（普通用户）
 
-1. 前往本仓库 [Releases](https://github.com/destinyconin/waligai-tiktokdown/releases) 下载最新版 `TikTokDown-Setup-v1.3.0.exe`。
+1. 前往本仓库 [Releases](https://github.com/destinyconin/waligai-tiktokdown/releases) 下载最新版 `TikTokDown-Setup-v1.3.1.exe`。
 2. 双击安装程序，点击「一键安装到桌面」（无需管理员权限）。
 3. 双击桌面 **`TikTok Down`** 图标即可使用。
 
@@ -56,7 +56,7 @@ pip install -r requirements.txt
 # 直接运行
 python main.py
 
-# 打包 TikTokDown.exe 与 TikTokDown-Setup-v1.3.0.exe 并安装到桌面
+# 打包 TikTokDown.exe 与 TikTokDown-Setup-v1.3.1.exe 并安装到桌面
 python build_exe.py --install
 ```
 

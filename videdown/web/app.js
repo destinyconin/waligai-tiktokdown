@@ -5,7 +5,7 @@
   const URL_RE = /https?:\/\/[^\s<>"'）】》\]]+/gi;
 
   const state = {
-    env: { ytdlp_version: "", ffmpeg_ok: true, ffmpeg_path: "", js_runtime_ok: true, version: "1.3.0" },
+    env: { ytdlp_version: "", ffmpeg_ok: true, ffmpeg_path: "", js_runtime_ok: true, version: "1.3.1" },
     tools: null,
     toolsInstall: { active: false, jobId: "", pendingContinue: null },
     installedBrowsers: [],
