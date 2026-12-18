@@ -216,6 +216,40 @@ class Settings:
             pass
 
 
+def remove_archive_entries(video_ids: set[str]) -> int:
+    """Remove yt-dlp download-archive lines for the given video IDs.
+
+    Archive lines look like "<extractor> <video_id>". Deleting a download
+    from history must also forget its archive entry, otherwise yt-dlp keeps
+    skipping the video forever even after the file itself was deleted.
+    Returns the number of lines removed.
+    """
+    ids = {str(v).strip() for v in video_ids if str(v).strip()}
+    if not ids:
+        return 0
+    path = app_data_dir() / "archive.txt"
+    try:
+        lines = path.read_text(encoding="utf-8", errors="ignore").splitlines()
+    except OSError:
+        return 0
+    kept = [ln for ln in lines if ln.strip().rsplit(" ", 1)[-1] not in ids]
+    removed = len(lines) - len(kept)
+    if removed:
+        try:
+            path.write_text("".join(ln + "\n" for ln in kept), encoding="utf-8")
+        except OSError:
+            return 0
+    return removed
+
+
+def clear_archive() -> None:
+    """Forget every download-archive entry (used when history is cleared)."""
+    try:
+        (app_data_dir() / "archive.txt").write_text("", encoding="utf-8")
+    except OSError:
+        pass
+
+
 class JsonListStore:
     """Thread-safe-ish JSON list store for history and favorites."""
 
