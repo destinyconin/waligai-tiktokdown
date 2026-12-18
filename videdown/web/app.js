@@ -953,6 +953,8 @@
         .filter((e) => e && e.url)
         .map((e) => ({
           url: e.url,
+          id: e.id || "",
+          extractor: e.extractor || "",
           title: e.title,
           uploader: e.uploader || state.parsed.uploader || "",
           duration_str: e.duration_str || "",
@@ -978,6 +980,8 @@
       if (inputMatches) {
         const item = {
           url: state.parsed.url,
+          id: state.parsed.id || "",
+          extractor: state.parsed.extractor || "",
           title: state.parsed.title,
           uploader: state.parsed.uploader || "",
           duration_str: state.parsed.duration_str || "",

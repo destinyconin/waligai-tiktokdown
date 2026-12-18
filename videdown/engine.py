@@ -619,6 +619,8 @@ class DownloadTask:
     phash_audio_threshold: int = 35
     phash_summary: str = ""
     media_kind: str = "video"  # "video" | "audio"
+    video_id: str = ""
+    extractor: str = ""
     video_container: str = "mp4"
     fmt_result_tag: str = ""
     preferred_cookie_source: str = ""
@@ -810,6 +812,8 @@ class DownloadEngine:
                         "duration": e.get("duration") or 0,
                         "duration_str": e.get("duration_string") or fmt_duration(e.get("duration")),
                         "uploader": e.get("uploader") or uploader,
+                        "id": e.get("id") or "",
+                        "extractor": e.get("extractor_key") or e.get("extractor") or extractor,
                     })
                 result = {
                     "seq": seq,
@@ -975,6 +979,8 @@ class DownloadEngine:
                     phash_video_threshold=int(self.settings.phash_video_threshold or 20),
                     phash_audio_threshold=int(self.settings.phash_audio_threshold or 35),
                     media_kind=media_kind,
+                    video_id=str(item.get("id") or ""),
+                    extractor=str(item.get("extractor") or ""),
                     video_container=video_container,
                     preferred_cookie_source=pref_cs,
                 )
@@ -1180,6 +1186,59 @@ class DownloadEngine:
                 task.speed_text = task.eta_text = ""
                 self.log("error", err, f"[#{task.id}] ")
             else:
+                # yt-dlp exits 0 without producing a file when the video is in
+                # the download archive ("skip already downloaded") or an
+                # identical output file was already present and later deleted.
+                # The user explicitly asked for this download, so retry once
+                # without the archive restriction instead of faking success.
+                def _produced_file() -> bool:
+                    if merged_filepath and os.path.exists(merged_filepath):
+                        return True
+                    if filepath and os.path.exists(filepath):
+                        return True
+                    if any(os.path.exists(p) for p in downloaded_files):
+                        return True
+                    return staging_dir is not None and self._find_staged_media(staging_dir) is not None
+
+                if not _produced_file() and not task.cancel_event.is_set():
+                    self.log(
+                        "warning",
+                        "未产生下载文件（可能被下载存档跳过），去掉存档限制重新下载...",
+                        f"[#{task.id}] ",
+                    )
+                    retry_args: list[str] = []
+                    skip_next = False
+                    for arg in run_args:
+                        if skip_next:
+                            skip_next = False
+                            continue
+                        if arg == "--download-archive":
+                            skip_next = True
+                            continue
+                        retry_args.append(arg)
+                    if "--force-overwrites" not in retry_args:
+                        retry_args.append("--force-overwrites")
+                    task.state = "running"
+                    task.status_text = "重新下载中..."
+                    task.percent = 0.0
+                    push(True)
+                    opts, _ = _parse_ytdlp_opts(retry_args + [task.url])
+                    opts.update(
+                        logger=logger,
+                        noprogress=True,
+                        progress_hooks=[progress_hook],
+                        postprocessor_hooks=[pp_hook],
+                    )
+                    with yt_dlp.YoutubeDL(opts) as ydl:
+                        ret = ydl.download([resolve_douyin_url(task.url, ydl)])
+                    if ret:
+                        raise RuntimeError(logger.last_error or f"下载返回错误码 {ret}")
+                    if not _produced_file():
+                        raise RuntimeError(
+                            "下载结束但没有生成文件。可能是该视频已被下载存档跳过，"
+                            "请在设置中关闭「跳过已下载过的视频」后重试。"
+                        )
+
                 if merged_filepath and os.path.exists(merged_filepath):
                     task.filepath = merged_filepath
                 elif filepath and os.path.exists(filepath):
@@ -1625,6 +1684,8 @@ class DownloadEngine:
         rec = {
             "id": f"h_{int(time.time() * 1000)}_{task.id}",
             "url": task.url,
+            "video_id": task.video_id,
+            "extractor": task.extractor,
             "title": task.title,
             "uploader": task.uploader,
             "duration_str": task.duration_str,

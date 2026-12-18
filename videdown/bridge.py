@@ -54,7 +54,7 @@ from .options import (
     js_runtime_args,
 )
 from .phash_tool import compare_media_phash, compute_media_phash, process_media_ffmpeg
-from .storage import JsonListStore, Settings, app_data_dir, default_download_dir, disk_space_info
+from .storage import JsonListStore, Settings, app_data_dir, clear_archive, default_download_dir, disk_space_info, remove_archive_entries
 from .studio_export import export_studio_srt, export_studio_video, probe_media_info
 from .subtitles import (
     SUBTITLE_FONTS,
@@ -1096,11 +1096,17 @@ class AppBridge:
 
     # --------------------------------------------------------------- history & favorites
     def remove_history(self, item_id: str) -> dict[str, Any]:
+        # Also forget the download-archive entry, otherwise re-downloading
+        # the same link is silently skipped by yt-dlp forever.
+        item = next((x for x in self.history.all() if x.get("id") == item_id), None)
         self.history.remove_by("id", item_id)
+        if item and item.get("video_id"):
+            remove_archive_entries({str(item["video_id"])})
         return {"ok": True, "history": self._hydrate_thumbs(self.history.all())}
 
     def clear_history(self) -> dict[str, Any]:
         self.history.clear()
+        clear_archive()
         return {"ok": True, "history": []}
 
     def toggle_favorite(self, item: dict[str, Any]) -> dict[str, Any]:
